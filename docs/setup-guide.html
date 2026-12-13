@@ -1,0 +1,317 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>フィジカル測定アプリ 設定ガイド（はじめての人向け）</title>
+<style>
+  :root { --ink:#1d2433; --muted:#5f6878; --line:#dfe3ea; --accent:#1f4e9c; --weak:#eef3fc; --warn:#fff6db; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif; color:var(--ink); background:#f6f7f9; line-height:1.7; font-size:16px; }
+  header { background:var(--accent); color:#fff; padding:28px 20px 22px; }
+  header h1 { margin:0 0 6px; font-size:24px; }
+  header p { margin:0; opacity:.9; }
+  main { max-width:820px; margin:0 auto; padding:20px 16px 80px; }
+  .overview { background:#fff; border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-bottom:18px; }
+  .overview ol { margin:6px 0 0; padding-left:1.4em; }
+  .progress { position:sticky; top:0; z-index:5; background:#f6f7f9; padding:8px 0; font-size:14px; color:var(--muted); }
+  .bar { height:8px; background:#dde3ee; border-radius:4px; overflow:hidden; margin-top:4px; }
+  .bar i { display:block; height:100%; width:0; background:var(--accent); transition:width .2s; }
+  section.step { background:#fff; border:1px solid var(--line); border-radius:12px; padding:4px 18px 14px; margin-bottom:16px; }
+  section.step h2 { font-size:19px; margin:14px 0 4px; display:flex; gap:10px; align-items:baseline; }
+  section.step h2 .n { flex:none; display:inline-flex; width:30px; height:30px; border-radius:50%; background:var(--accent); color:#fff; align-items:center; justify-content:center; font-size:15px; }
+  .time { font-size:13px; color:var(--muted); margin:0 0 8px 40px; }
+  ol.tasks { list-style:none; padding:0; margin:0; counter-reset:t; }
+  ol.tasks > li { position:relative; padding:8px 0 8px 40px; border-top:1px dashed var(--line); counter-increment:t; }
+  ol.tasks > li:first-child { border-top:0; }
+  ol.tasks > li > input[type=checkbox] { position:absolute; left:4px; top:12px; width:22px; height:22px; accent-color:var(--accent); }
+  ol.tasks > li.done { color:#8a93a3; }
+  ol.tasks > li.done b, ol.tasks > li.done .btn { color:#8a93a3; }
+  .btn { display:inline-block; border:1px solid #9aa6bb; border-radius:6px; padding:0 6px; font-weight:700; background:#f3f5f9; white-space:nowrap; font-size:.95em; }
+  code, .code { font-family:ui-monospace,Menlo,Consolas,monospace; background:#f0f2f6; border-radius:4px; padding:1px 5px; font-size:.92em; word-break:break-all; }
+  pre { background:#1d2433; color:#e8ecf3; border-radius:8px; padding:10px 12px; overflow-x:auto; font-size:14px; }
+  .note { background:var(--weak); border-radius:8px; padding:8px 12px; margin:8px 0; font-size:14.5px; }
+  .warn { background:var(--warn); border-radius:8px; padding:8px 12px; margin:8px 0; font-size:14.5px; }
+  .memo { border:2px dashed var(--accent); border-radius:8px; padding:8px 12px; margin:8px 0; font-size:14.5px; }
+  table { width:100%; border-collapse:collapse; font-size:14.5px; background:#fff; }
+  th, td { border:1px solid var(--line); padding:8px; text-align:left; vertical-align:top; }
+  th { background:#f0f3f8; }
+  h2.sub { font-size:19px; margin:30px 0 10px; }
+  .words dt { font-weight:700; margin-top:6px; }
+  .words dd { margin:0 0 4px 1em; color:var(--muted); }
+  @media print { .progress { display:none; } section.step { break-inside:avoid; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>フィジカル測定アプリ 設定ガイド</h1>
+  <p>はじめての人向け。黒い画面（コマンド）は使いません。ブラウザの操作だけで設定できます。</p>
+</header>
+<main>
+
+<div class="overview">
+  <b>全体の流れ（合計 40〜60分）</b>　費用は0円です。パソコン（Chrome がおすすめ）とスマートフォンを用意してください。
+  <ol>
+    <li><b>Google 側</b>：データの置き場所（スプレッドシート）と、データの窓口を作る（手順1〜5）</li>
+    <li><b>GitHub 側</b>：アプリの画面をインターネットに置く（手順6〜9）</li>
+    <li><b>スマホ</b>：ログインして、ホーム画面に追加する（手順10〜11）</li>
+  </ol>
+  <div class="note">各手順の左の □ にチェックを入れると、進み具合がこのページに保存されます（このパソコンのこのブラウザだけ）。</div>
+  <dl class="words">
+    <dt>GAS（Google Apps Script）</dt><dd>Google の中で小さなプログラムを動かせる無料のしくみ。ここでは「データの窓口」に使います。</dd>
+    <dt>GitHub（ギットハブ）</dt><dd>ファイルを置いておける無料のサービス。「GitHub Pages」という機能で、置いたファイルをホームページとして公開できます。</dd>
+    <dt>リポジトリ</dt><dd>GitHub の中の「ファイル置き場（フォルダ）」のことです。名前が難しいだけで、中身はただのフォルダです。</dd>
+  </dl>
+</div>
+
+<div class="progress">進み具合 <span id="pct">0%</span><div class="bar"><i id="pbar"></i></div></div>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">0</span>ダウンロードしたファイルを開く</h2>
+  <p class="time">2分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">受け取った <code>フィジカル測定_配布用.zip</code> を、パソコンのデスクトップなどに保存します。</li>
+    <li><input type="checkbox">zip を展開します。<br>
+      Windows：zip を右クリック → <span class="btn">すべて展開</span> → <span class="btn">展開</span><br>
+      Mac：zip をダブルクリック</li>
+    <li><input type="checkbox">展開したフォルダを開き、次の3つがあれば準備完了です。
+      <ul>
+        <li><code>1_GASに貼り付け</code>（Google 側で使う）</li>
+        <li><code>2_GitHubにアップロード</code>（GitHub 側で使う）</li>
+        <li><code>はじめに読む_設定ガイド.html</code>（このページ）</li>
+      </ul></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">1</span>部の Google アカウントを用意する</h2>
+  <p class="time">5分（既にあれば不要）</p>
+  <ol class="tasks">
+    <li><input type="checkbox">部専用の Google アカウント（Gmail）を用意します。データの持ち主を個人ではなく部にするためです。<br>
+      新しく作る場合：<a href="https://accounts.google.com/signup" target="_blank" rel="noopener">accounts.google.com/signup</a> を開いて画面の案内どおりに進めます。</li>
+    <li><input type="checkbox">Chrome で、<b>その部のアカウントでログイン</b>しておきます（右上の丸いアイコンで確認できます）。
+      <div class="warn">個人のアカウントでログインしたまま進めると、データが個人のドライブにできてしまいます。複数のアカウントでログインしている場合は、シークレットウィンドウ（Ctrl+Shift+N、Mac は ⌘+Shift+N）で部のアカウントだけでログインすると確実です。</div></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">2</span>GAS にコードを貼り付ける</h2>
+  <p class="time">5分</p>
+  <ol class="tasks">
+    <li><input type="checkbox"><a href="https://script.google.com/" target="_blank" rel="noopener">script.google.com</a> を開き、左上の <span class="btn">＋ 新しいプロジェクト</span> を押します。</li>
+    <li><input type="checkbox">左上の <span class="btn">無題のプロジェクト</span> を押して、名前を <code>フィジカル測定</code> にして <span class="btn">名前を変更</span>。</li>
+    <li><input type="checkbox">左のメニューの歯車 <span class="btn">⚙ プロジェクトの設定</span> を開き、「タイムゾーン」が <b>(GMT+09:00) 日本標準時 - 東京</b> になっているか確認します。違っていたら選び直します。</li>
+    <li><input type="checkbox">左のメニューの <span class="btn">&lt;&gt; エディタ</span> に戻ります。真ん中に <code>function myFunction() { }</code> と書いてあるので、<b>全部消して空っぽ</b>にします（Ctrl+A → Delete。Mac は ⌘A → delete）。</li>
+    <li><input type="checkbox">パソコンで <code>1_GASに貼り付け</code> フォルダの中の <code>コード.gs</code> を<b>メモ帳で開きます</b>。<br>
+      Windows：右クリック → <span class="btn">プログラムから開く</span> → <span class="btn">メモ帳</span><br>
+      Mac：右クリック → <span class="btn">このアプリケーションで開く</span> → <span class="btn">テキストエディット</span></li>
+    <li><input type="checkbox">メモ帳の中身を全部選んでコピーします（Ctrl+A → Ctrl+C。Mac は ⌘A → ⌘C）。</li>
+    <li><input type="checkbox">GAS の空っぽにした場所に貼り付けて（Ctrl+V。Mac は ⌘V）、上の <span class="btn">💾 保存</span> を押します（Ctrl+S でも可）。
+      <div class="note">2000行ほどのコードが入ります。一番上に「明聖高校野球部 フィジカル測定システム」と書いてあれば正しく貼れています。</div></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">3</span>スプレッドシートを作る（setup を実行）</h2>
+  <p class="time">5分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">画面上の <span class="btn">▷ 実行</span> の右にある関数名の欄（最初は <code>api_bootstrap</code> などが出ています）を押して、一覧から <b><code>setup</code></b> を選びます。</li>
+    <li><input type="checkbox"><span class="btn">▷ 実行</span> を押します。</li>
+    <li><input type="checkbox">「承認が必要です」と出たら <span class="btn">権限を確認</span> → 部のアカウントを選びます。</li>
+    <li><input type="checkbox">「<b>このアプリは Google で確認されていません</b>」という画面が出たら、左下の小さい <span class="btn">詳細</span> → <span class="btn">フィジカル測定（安全ではないページ）に移動</span> → <span class="btn">許可</span> を押します。
+      <div class="note">自分で貼ったコードを動かすときは必ずこの画面が出ます。部のアカウントのスプレッドシートを作って書き込むための許可で、外部に送るものではありません。</div></li>
+    <li><input type="checkbox">下に「実行ログ」が出て、「<b>実行完了</b>」と表示されるまで待ちます（10〜30秒）。</li>
+    <li><input type="checkbox">ログの中に次のような行があります。<b>登録コードを紙かスマホにメモ</b>してください。
+      <pre>セットアップ完了: https://docs.google.com/spreadsheets/d/……
+管理者のアプリ登録コード: ABCD-EFGH（メールアドレス ○○@gmail.com、2026-12-20 17:18 まで有効）</pre>
+      <div class="memo">メモ①　登録コード：<b>＿＿＿＿-＿＿＿＿</b>（7日以内に使う）</div></li>
+    <li><input type="checkbox">（確認・省略可）関数名の欄で <code>runCalcTests</code> を選んで <span class="btn">▷ 実行</span>。ログに「<b>18/18 件成功</b>」と出れば、計算が正しく動いています。</li>
+  </ol>
+  <div class="note">Google ドライブに「明聖高校野球部 フィジカル測定」というスプレッドシートができています。データはすべてここに入ります。シートの名前や1行目の見出しは変えないでください。</div>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">4</span>データの窓口（API）を公開する</h2>
+  <p class="time">5分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">GAS の画面右上の青いボタン <span class="btn">デプロイ</span> → <span class="btn">新しいデプロイ</span>。</li>
+    <li><input type="checkbox">左上「種類の選択」の歯車 <span class="btn">⚙</span> → <span class="btn">ウェブアプリ</span> を選びます。</li>
+    <li><input type="checkbox">次のとおりに設定します。
+      <table>
+        <tr><th>項目</th><th>選ぶもの</th></tr>
+        <tr><td>説明</td><td><code>最初の版</code>（何でもよい）</td></tr>
+        <tr><td>次のユーザーとして実行</td><td><b>自分</b>（部のアドレス）</td></tr>
+        <tr><td>アクセスできるユーザー</td><td><b>全員</b>（「Google アカウントを持つ全員」ではなく「全員」）</td></tr>
+      </table>
+      <div class="note">「全員」にしても、ログインしていない人はデータを一切見られません（アプリ側の登録コードで守っています）。</div></li>
+    <li><input type="checkbox"><span class="btn">デプロイ</span> を押します（承認を求められたら手順3と同じように許可）。</li>
+    <li><input type="checkbox">「ウェブアプリ」の欄に <code>https://script.google.com/macros/s/……/exec</code> という長い URL が出るので、<span class="btn">コピー</span> を押します。メモ帳などに貼り付けて保存しておきます。
+      <div class="memo">メモ②　API の URL（最後が <code>/exec</code>）</div></li>
+    <li><input type="checkbox">（確認）その URL をブラウザの新しいタブで開きます。<code>{"ok":true,"app":"明聖高校野球部 フィジカル測定 API" …}</code> のような文字が出れば成功です。</li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">5</span>アプリに API の URL を書き込む</h2>
+  <p class="time">2分</p>
+  <ol class="tasks">
+    <li><input type="checkbox"><code>2_GitHubにアップロード</code> フォルダの中の <code>config.js</code> をメモ帳で開きます（開き方は手順2と同じ）。</li>
+    <li><input type="checkbox">次の行の <code>''</code>（半角のシングルクォート2つ）の<b>間</b>に、メモ②の URL を貼り付けます。
+      <pre>  apiUrl: ''</pre>
+      ↓ こうなればOK
+      <pre>  apiUrl: 'https://script.google.com/macros/s/AKfy……/exec'</pre>
+      <div class="warn">クォート <code>'</code> を消さないでください。URL の前後に空白を入れないでください。</div></li>
+    <li><input type="checkbox">上書き保存します（Ctrl+S。Mac は ⌘S）。</li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">6</span>GitHub のアカウントを作る</h2>
+  <p class="time">5分</p>
+  <ol class="tasks">
+    <li><input type="checkbox"><a href="https://github.com/signup" target="_blank" rel="noopener">github.com/signup</a> を開きます（画面は英語ですが、入れるものは少しです）。</li>
+    <li><input type="checkbox">次の順に入力して <span class="btn">Continue</span> を押していきます。
+      <table>
+        <tr><th>画面の英語</th><th>意味・入れるもの</th></tr>
+        <tr><td>Email</td><td>メールアドレス（部のアドレスがおすすめ）</td></tr>
+        <tr><td>Password</td><td>パスワード（15文字以上、または8文字以上で数字と小文字を含む）</td></tr>
+        <tr><td>Username</td><td>ユーザー名。<b>アプリの URL の一部になります</b>。例：<code>meisei-bb-physical</code>（半角英数字とハイフン）。選手や個人の名前は入れないでください。</td></tr>
+      </table></li>
+    <li><input type="checkbox">パズルの確認（Verify）を解いて <span class="btn">Create account</span>。</li>
+    <li><input type="checkbox">メールに届いた数字のコード（launch code）を入力します。</li>
+    <li><input type="checkbox">質問が出たら飛ばしてかまいません（<span class="btn">Skip personalization</span>）。料金プランは無料の <b>Free</b> のままで大丈夫です。
+      <div class="memo">メモ③　GitHub のユーザー名：＿＿＿＿＿＿＿＿</div></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">7</span>リポジトリ（ファイル置き場）を作る</h2>
+  <p class="time">2分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">GitHub の画面右上の <span class="btn">＋</span> → <span class="btn">New repository</span> を押します。</li>
+    <li><input type="checkbox">次のとおりに入れます。
+      <table>
+        <tr><th>画面の英語</th><th>入れるもの</th></tr>
+        <tr><td>Repository name</td><td><code>physical</code>（これも URL の一部になります）</td></tr>
+        <tr><td>Description</td><td>空でよい</td></tr>
+        <tr><td>Public / Private</td><td><b>Public</b> を選ぶ（無料で公開するために必要。中身はアプリの画面だけで、選手のデータは入りません）</td></tr>
+        <tr><td>Add a README file などのチェック</td><td>何も付けない</td></tr>
+      </table></li>
+    <li><input type="checkbox">緑の <span class="btn">Create repository</span> を押します。</li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">8</span>アプリのファイルをアップロードする</h2>
+  <p class="time">3分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">作ったばかりの画面の上の方に「Quick setup」という枠があります。その中の文章にある青い文字 <span class="btn">uploading an existing file</span> を押します。</li>
+    <li><input type="checkbox">パソコンで <code>2_GitHubにアップロード</code> フォルダを<b>開いて</b>、中身を全部選びます（Ctrl+A。Mac は ⌘A）。<br>
+      中身は <code>index.html</code> <code>app.js</code> <code>calc.js</code> <code>config.js</code> <code>styles.css</code> <code>sw.js</code> <code>manifest.webmanifest</code> と、フォルダ <code>icons</code> <code>lib</code> です。</li>
+    <li><input type="checkbox">選んだものを、ブラウザの「Drag files here…」と書かれた点線の枠に<b>ドラッグして落とします</b>。ファイル名の一覧が出るまで待ちます（数秒）。
+      <div class="warn">フォルダ <code>2_GitHubにアップロード</code> そのものではなく、<b>開いた中身</b>をドラッグしてください。Safari ではフォルダごとのドラッグができないことがあるので、Chrome か Edge を使ってください。</div></li>
+    <li><input type="checkbox">下の方の緑の <span class="btn">Commit changes</span> を押します。</li>
+    <li><input type="checkbox">ファイルの一覧の画面になり、<code>index.html</code> や <code>icons</code> が<b>一番上の階層</b>に並んでいれば成功です。
+      <div class="note"><code>2_GitHubにアップロード</code> というフォルダが1つだけ並んでいたら失敗です。そのときは、右上の <span class="btn">Add file</span> → <span class="btn">Upload files</span> から中身だけを入れ直してください（間違えたフォルダは残っていても動作に影響しません）。</div></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">9</span>アプリを公開する（GitHub Pages）</h2>
+  <p class="time">5分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">リポジトリの画面の上のタブ <span class="btn">⚙ Settings</span> を押します。</li>
+    <li><input type="checkbox">左のメニューの <span class="btn">Pages</span> を押します。</li>
+    <li><input type="checkbox">「Build and deployment」の「Source」を <b>Deploy from a branch</b> にします。</li>
+    <li><input type="checkbox">その下の「Branch」で <b>main</b>、右の欄を <b>/ (root)</b> にして <span class="btn">Save</span>。</li>
+    <li><input type="checkbox">1〜3分待ってからページを再読み込みします。上に「<b>Your site is live at</b> https://ユーザー名.github.io/physical/」と出たら公開完了です。
+      <div class="memo">メモ④　アプリの URL：https://＿＿＿＿＿＿.github.io/physical/</div></li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">10</span>スマホでログインして、ホーム画面に追加する</h2>
+  <p class="time">3分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">スマホでメモ④の URL を開きます（iPhone は <b>Safari</b>、Android は <b>Chrome</b>）。</li>
+    <li><input type="checkbox">ログイン画面で、<b>部のアカウントのメールアドレス</b>とメモ①の<b>登録コード</b>を入れて <span class="btn">ログイン</span>。ホーム画面が出れば成功です。</li>
+    <li><input type="checkbox">ホーム画面にアイコンを追加します。<br>
+      iPhone：画面下の共有ボタン（□に↑）→ <span class="btn">ホーム画面に追加</span> → <span class="btn">追加</span><br>
+      Android：右上の <span class="btn">︙</span> → <span class="btn">アプリをインストール</span> または <span class="btn">ホーム画面に追加</span></li>
+    <li><input type="checkbox">以後は、ホーム画面のアイコン（白いバーベルの絵）から開きます。</li>
+  </ol>
+</section>
+
+<!-- ================================================================ -->
+<section class="step">
+  <h2><span class="n">11</span>選手とコーチを登録する</h2>
+  <p class="time">15分</p>
+  <ol class="tasks">
+    <li><input type="checkbox">アプリの <span class="btn">名簿・設定</span> → <span class="btn">選手</span> → <span class="btn">＋ 選手を追加</span> で、部員を1人ずつ登録します。</li>
+    <li><input type="checkbox"><span class="btn">名簿・設定</span> → <span class="btn">コーチ</span> で、コーチのメールアドレス・氏名・権限（管理者／入力者）を入れて <span class="btn">保存</span>。</li>
+    <li><input type="checkbox">表示された登録コードを <span class="btn">送る・コピー</span> で LINE などからコーチに送ります。アプリの URL も一緒に送られます。</li>
+    <li><input type="checkbox">コーチにも手順10と同じようにログインしてもらいます。</li>
+  </ol>
+</section>
+
+<h2 class="sub">うまくいかないとき</h2>
+<table>
+  <tr><th>こうなった</th><th>こうする</th></tr>
+  <tr><td>ログイン画面に「API の URL が設定されていません」</td><td>手順5ができていません。GitHub のリポジトリで <code>config.js</code> を開き、右上の鉛筆マーク（Edit）で直接直して <span class="btn">Commit changes</span> しても大丈夫です。数分後にアプリを開き直します。</td></tr>
+  <tr><td>「通信できませんでした」と出る</td><td>①config.js の URL の最後が <code>/exec</code> か、②手順4で「アクセスできるユーザー」を <b>全員</b> にしたか、③URL を途中まででなく全部貼ったか、を確認します。</td></tr>
+  <tr><td>「メールアドレスまたは登録コードが違います」</td><td>メールアドレスは、手順3で setup を実行した<b>部のアカウント</b>のものです。ハイフンは入れても入れなくてもかまいません。</td></tr>
+  <tr><td>登録コードの期限が切れた・メモをなくした</td><td>GAS の画面で、関数名の欄から <code>issueMyLoginCode</code> を選んで <span class="btn">▷ 実行</span>。ログに新しい登録コードが出ます。</td></tr>
+  <tr><td>アプリの URL を開くと「404」</td><td>公開まで数分かかることがあります。5分待っても同じなら、手順8で <code>index.html</code> が一番上の階層にあるか確認します。</td></tr>
+  <tr><td>setup の実行で「権限が必要」から先へ進めない</td><td>手順3の「詳細」→「安全ではないページに移動」を押します。学校などの管理されたアカウントでは許可できないことがあるので、個人で作った部の Gmail を使ってください。</td></tr>
+  <tr><td>アプリを直したのに古い画面のまま</td><td>アプリを一度閉じて、2回開き直します。</td></tr>
+</table>
+
+<h2 class="sub">あとでコードを新しくするとき</h2>
+<table>
+  <tr><th>新しくするもの</th><th>やり方</th></tr>
+  <tr><td>GAS（コード.gs）</td><td>GAS の画面で中身を全部消して新しい <code>コード.gs</code> を貼り付け、保存 → <span class="btn">デプロイ</span> → <span class="btn">デプロイを管理</span> → 鉛筆マーク → 「バージョン」で <b>新バージョン</b> → <span class="btn">デプロイ</span>。<br>この方法なら URL は変わらないので、config.js の書き換えは不要です。（<span class="btn">新しいデプロイ</span> を選ぶと URL が変わってしまうので注意）</td></tr>
+  <tr><td>アプリの画面</td><td>GitHub のリポジトリで <span class="btn">Add file</span> → <span class="btn">Upload files</span> から、新しいファイルをドラッグして <span class="btn">Commit changes</span>。同じ名前のファイルは上書きされます。<b>config.js だけは、URL を書き込んだものを使ってください</b>（新しい config.js は空なので、アップロードしないのが簡単です）。</td></tr>
+</table>
+
+<p class="note" style="margin-top:20px">わからないところで止まったら、画面に出ている文字（またはスクリーンショット）と、手順の番号を伝えてください。</p>
+
+</main>
+<script>
+(function () {
+  var boxes = Array.prototype.slice.call(document.querySelectorAll('ol.tasks input[type=checkbox]'));
+  var KEY = 'physical-setup-guide';
+  var saved = {};
+  try { saved = JSON.parse(localStorage.getItem(KEY) || '{}'); } catch (e) {}
+  function update() {
+    var done = boxes.filter(function (b) { return b.checked; }).length;
+    var pct = Math.round(done / boxes.length * 100);
+    document.getElementById('pct').textContent = pct + '%（' + done + ' / ' + boxes.length + '）';
+    document.getElementById('pbar').style.width = pct + '%';
+  }
+  boxes.forEach(function (b, i) {
+    b.checked = !!saved[i];
+    b.parentNode.classList.toggle('done', b.checked);
+    b.setAttribute('aria-label', '完了');
+    b.addEventListener('change', function () {
+      saved[i] = b.checked;
+      b.parentNode.classList.toggle('done', b.checked);
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); } catch (e) {}
+      update();
+    });
+  });
+  update();
+})();
+</script>
+</body>
+</html>

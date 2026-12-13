@@ -1,0 +1,2118 @@
+/**
+ * 明聖高校野球部 フィジカル測定システム（GAS 側のコード一式）
+ * このファイルの中身をすべてコピーして、GAS エディタの「コード.gs」に貼り付けてください。
+ * 作成元：src/ Api.js Auth.js Calc.js CalcTests.js Code.js Db.js Schema.js Setup.js
+ */
+
+// ======================================================================
+// Api.js
+// ======================================================================
+/**
+ * 画面（google.script.run）から呼ぶ関数。名前が api_ で始まるものが公開関数。
+ * すべての計算は Calc（Calc.js）を通す。
+ */
+var WEIGHT_CODE = 'weight';
+var HEIGHT_CODE = 'height';
+
+// ======================================================================
+// 読み込みと共通の組み立て
+// ======================================================================
+
+function settingsMap_() {
+  var s = {};
+  rows_(SHEETS.SETTINGS).forEach(function (r) {
+    var key = String(r['設定キー']).trim();
+    if (!key) return;
+    var v = r['値'];
+    s[key] = (v !== '' && !isNaN(Number(v)) && typeof v !== 'boolean') ? Number(v) : v;
+  });
+  return s;
+}
+
+function items_(includeDisabled) {
+  return rows_(SHEETS.ITEMS)
+    .filter(function (r) { return r['項目コード'] && (includeDisabled || bool_(r['有効'])); })
+    .map(function (r) {
+      return {
+        code: String(r['項目コード']), name: String(r['項目名']), category: r['区分'],
+        inputType: r['入力形式'] === '重量×回数' ? '重量×回数' : '単一値', unit: r['単位'],
+        better: r['良い方向'], lower: Calc.toNum(r['入力下限']), upper: Calc.toNum(r['入力上限']),
+        big3: bool_(r['BIG3対象']), enabled: bool_(r['有効']), order: Calc.toNum(r['表示順']) || 999,
+        note: r['備考'] || '', minSpan: Calc.toNum(r['グラフ最小幅'])
+      };
+    })
+    .sort(function (a, b) { return a.order - b.order; });
+}
+
+function cycles_() {
+  return rows_(SHEETS.CYCLES)
+    .filter(function (r) { return r['モード'] !== ''; })
+    .map(function (r) {
+      return { mode: String(r['モード']), n: Calc.toNum(r['回目']), pct: Calc.toNum(r['割合']),
+        reps: Calc.toNum(r['回数']), sets: Calc.toNum(r['セット数']) };
+    })
+    .sort(function (a, b) { return a.mode === b.mode ? a.n - b.n : (a.mode < b.mode ? -1 : 1); });
+}
+
+function cycleFor_(cycles, mode) {
+  var m = String(mode || '').replace(/（.*）/, '');
+  return cycles.filter(function (c) { return c.mode === m; });
+}
+
+function playerView_(r, refDate) {
+  return {
+    id: String(r['選手ID']), name: r['氏名'], kana: r['ふりがな'], entryYear: Calc.toNum(r['入学年度']),
+    grade: Calc.grade(r['入学年度'], refDate), status: r['在籍状況'] || '在籍', position: r['ポジション'],
+    subPosition: r['サブポジション'], batting: r['投打'], weightGoal: r['体重目標'],
+    targetWeight: Calc.toNum(r['目標体重kg']), note: r['備考']
+  };
+}
+
+/** 学年が上の順 → ふりがな順 */
+function sortPlayers_(list) {
+  return list.sort(function (a, b) {
+    if ((b.grade || 0) !== (a.grade || 0)) return (b.grade || 0) - (a.grade || 0);
+    return String(a.kana || '').localeCompare(String(b.kana || ''), 'ja');
+  });
+}
+
+function sessionView_(r) {
+  return {
+    id: String(r['測定日ID']), date: String(r['測定日']), type: r['区分'], height: bool_(r['身長測定']),
+    mode: r['練習モード'] || '冬季', conditions: r['実施条件'] || '', createdBy: r['作成者']
+  };
+}
+
+function sessionsAsc_() {
+  return rows_(SHEETS.SESSIONS).filter(function (r) { return r['測定日ID']; }).map(sessionView_)
+    .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+}
+
+function recordView_(r) {
+  return {
+    id: String(r['記録ID']), sessionId: String(r['測定日ID']), playerId: String(r['選手ID']),
+    itemCode: String(r['項目コード']), value: Calc.toNum(r['値']), weight: Calc.toNum(r['重量kg']),
+    reps: Calc.toNum(r['回数']), valueType: r['値種別'] || '推定', est: Calc.toNum(r['推定1RMkg']),
+    formula: r['計算式'], form: r['フォーム条件'] || '', aids: r['補助具'] || '', reason: r['未実施理由'] || '',
+    note: r['備考'] || '', inputBy: r['入力者'], updatedAt: r['更新日時'] || r['入力日時']
+  };
+}
+
+/**
+ * 計算に必要なデータを1回で読み込む。
+ */
+function loadCtx_() {
+  var ctx = {
+    settings: settingsMap_(),
+    items: items_(true),
+    sessions: sessionsAsc_(),
+    cycles: cycles_(),
+    today: today_()
+  };
+  ctx.itemByCode = {};
+  ctx.items.forEach(function (it) { ctx.itemByCode[it.code] = it; });
+  ctx.sessionIndex = {};
+  ctx.sessions.forEach(function (s, i) { ctx.sessionIndex[s.id] = i; });
+  ctx.players = rows_(SHEETS.PLAYERS).filter(function (r) { return r['選手ID']; })
+    .map(function (r) { return playerView_(r, ctx.today); });
+  ctx.playerById = {};
+  ctx.players.forEach(function (p) { ctx.playerById[p.id] = p; });
+
+  ctx.records = {};
+  rows_(SHEETS.RECORDS).forEach(function (r) {
+    if (!r['記録ID']) return;
+    var rec = recordView_(r);
+    rec._row = r._row;
+    var key = rec.sessionId + '|' + rec.playerId + '|' + rec.itemCode;
+    (ctx.records[key] = ctx.records[key] || []).push(rec);
+  });
+
+  ctx.goals = {};
+  rows_(SHEETS.GOALS).forEach(function (r) {
+    if (!r['目標ID']) return;
+    var key = r['基準測定日ID'] + '|' + r['選手ID'] + '|' + r['項目コード'];
+    ctx.goals[key] = {
+      id: String(r['目標ID']), _row: r._row, base: Calc.toNum(r['基準推定MAXkg']),
+      auto: Calc.toNum(r['自動提案目標kg']), override: Calc.toNum(r['上書き目標kg']),
+      adopted: Calc.toNum(r['採用目標kg']), judgment: r['判定'], autoJudgment: r['自動判定'] || r['判定'],
+      increment: Calc.toNum(r['増加幅kg']), reason: r['上書き理由'] || '', overrideBy: r['上書き者'] || ''
+    };
+  });
+
+  ctx.adjust = {};
+  rows_(SHEETS.ADJUST).forEach(function (r) {
+    if (!r['測定日ID']) return;
+    var key = r['測定日ID'] + '|' + r['選手ID'] + '|' + r['項目コード'] + '|' + r['回目'];
+    ctx.adjust[key] = {
+      weight: Calc.toNum(r['重量kg']), reps: Calc.toNum(r['回数']), sets: Calc.toNum(r['セット数']),
+      reason: r['理由'] || '', by: r['入力者'] || '', _row: r._row
+    };
+  });
+  return ctx;
+}
+
+function recordsOf_(ctx, sessionId, playerId, code) {
+  return ctx.records[sessionId + '|' + playerId + '|' + code] || [];
+}
+
+function repOf_(ctx, sessionId, playerId, code) {
+  var item = ctx.itemByCode[code];
+  var rows = recordsOf_(ctx, sessionId, playerId, code);
+  return Calc.representative(rows, item ? item.inputType : '単一値');
+}
+
+/** sessionId より前の測定日で、代表値がある直近の記録 */
+function prevRep_(ctx, sessionId, playerId, code, skip) {
+  var idx = ctx.sessionIndex[sessionId];
+  if (idx === undefined) idx = ctx.sessions.length;
+  var found = 0;
+  for (var i = idx - 1; i >= 0; i--) {
+    var rep = repOf_(ctx, ctx.sessions[i].id, playerId, code);
+    if (rep.status === Calc.STATUS.OK) {
+      if (found === (skip || 0)) return { session: ctx.sessions[i], rep: rep };
+      found++;
+    }
+  }
+  return null;
+}
+
+/** sessionId より前の測定日の、直近の採用目標 */
+function prevGoal_(ctx, sessionId, playerId, code) {
+  var idx = ctx.sessionIndex[sessionId];
+  for (var i = idx - 1; i >= 0; i--) {
+    var g = ctx.goals[ctx.sessions[i].id + '|' + playerId + '|' + code];
+    if (g && g.adopted !== null) return { session: ctx.sessions[i], goal: g };
+  }
+  return null;
+}
+
+function big3Items_(ctx) {
+  return ctx.items.filter(function (it) { return it.big3 && it.enabled; });
+}
+
+function big3Of_(ctx, sessionId, playerId) {
+  var reps = big3Items_(ctx).map(function (it) { return repOf_(ctx, sessionId, playerId, it.code); });
+  var total = Calc.big3Total(reps);
+  var w = repOf_(ctx, sessionId, playerId, WEIGHT_CODE);
+  total.bodyWeight = w.status === Calc.STATUS.OK ? w.value : null;
+  total.relative = Calc.relative(total.total, total.bodyWeight);
+  return total;
+}
+
+function incrementFor_(settings, code) {
+  var v = Calc.toNum(settings['increment_' + code]);
+  return v === null ? 0 : v;
+}
+
+// ======================================================================
+// 目標の保存（4-3）
+// ======================================================================
+
+/**
+ * 測定記録の保存時に、その測定日の目標を作り直す（上書き値は残す）。
+ * 設定の変更は以後の計算から反映し、保存済みの目標は記録を修正しない限り変わらない。
+ */
+function upsertGoal_(ctx, sessionId, playerId, code, actor) {
+  var key = sessionId + '|' + playerId + '|' + code;
+  var existing = ctx.goals[key];
+  var rep = repOf_(ctx, sessionId, playerId, code);
+  if (rep.status !== Calc.STATUS.OK) {
+    // 今回未実施・推定対象外：目標は前回の採用目標を引き継いで表示する（保存しない）
+    if (existing) {
+      logChanges_(SHEETS.GOALS, existing.id, { '採用目標kg': existing.adopted }, { '採用目標kg': '（削除：今回の記録なし）' }, actor);
+      sheet_(SHEETS.GOALS).deleteRow(existing._row);
+      invalidate_(SHEETS.GOALS);
+      delete ctx.goals[key];
+      // 行番号がずれるので読み直す
+      reloadGoals_(ctx);
+    }
+    return null;
+  }
+  var prev = prevRep_(ctx, sessionId, playerId, code);
+  var pg = prevGoal_(ctx, sessionId, playerId, code);
+  var g = Calc.proposeGoal({
+    current: rep.value, previous: prev ? prev.rep.value : null, previousGoal: pg ? pg.goal.adopted : null,
+    increment: incrementFor_(ctx.settings, code), settings: ctx.settings
+  });
+  var override = existing ? existing.override : null;
+  var values = {
+    '基準推定MAXkg': rep.value, '自動提案目標kg': g.auto, '採用目標kg': Calc.adoptedGoal(g.auto, override),
+    '判定': override !== null ? Calc.JUDGE.OVERRIDE : g.judgment, '自動判定': g.judgment,
+    '増加幅kg': g.increment, '更新日時': now_()
+  };
+  if (existing) {
+    var before = { '基準推定MAXkg': existing.base, '自動提案目標kg': existing.auto, '採用目標kg': existing.adopted,
+      '判定': existing.judgment, '自動判定': existing.autoJudgment, '増加幅kg': existing.increment };
+    updateRow_(SHEETS.GOALS, existing._row, values);
+    logChanges_(SHEETS.GOALS, existing.id, before, values, actor);
+  } else {
+    values['目標ID'] = 'G' + uuid_().slice(0, 8);
+    values['選手ID'] = playerId;
+    values['項目コード'] = code;
+    values['基準測定日ID'] = sessionId;
+    appendRows_(SHEETS.GOALS, [values]);
+  }
+  reloadGoals_(ctx);
+  return values;
+}
+
+function reloadGoals_(ctx) {
+  invalidate_(SHEETS.GOALS);
+  var fresh = loadCtx_();
+  ctx.goals = fresh.goals;
+}
+
+// ======================================================================
+// 公開API
+// ======================================================================
+
+/** 起動時に1回呼ぶ。ユーザー・設定・名簿・測定日など */
+function api_bootstrap() {
+  var user = requireCoach_();
+  var ctx = loadCtx_();
+  var players = sortPlayers_(ctx.players.slice());
+  var active = players.filter(function (p) { return p.status === '在籍'; });
+  var sessions = ctx.sessions.slice().reverse();
+
+  // ホーム：直近の測定日の未入力選手数
+  var latest = null;
+  for (var i = ctx.sessions.length - 1; i >= 0; i--) {
+    if (ctx.sessions[i].date <= ctx.today) { latest = ctx.sessions[i]; break; }
+  }
+  var upcoming = ctx.sessions.filter(function (s) { return s.date > ctx.today; });
+  var stats = null;
+  if (latest) {
+    var codes = ctx.items.filter(function (it) {
+      return it.enabled && (it.code !== HEIGHT_CODE || latest.height) && (it.big3 || it.code === WEIGHT_CODE || it.code === HEIGHT_CODE || it.category === '体格' || it.category === '筋力');
+    }).map(function (it) { return it.code; });
+    var missing = active.filter(function (p) {
+      return codes.some(function (c) { return !recordsOf_(ctx, latest.id, p.id, c).length; });
+    });
+    stats = { session: latest, missing: missing.length, total: active.length,
+      missingNames: missing.map(function (p) { return p.name; }) };
+  }
+  var next = upcoming.length ? upcoming[0] : null;
+  var nextPlanned = latest ? addDays_(latest.date, Calc.toNum(ctx.settings.measure_interval_days) || 14) : null;
+
+  return {
+    user: user, settings: ctx.settings, items: ctx.items, cycles: ctx.cycles, players: players,
+    sessions: sessions, choices: CHOICES, today: ctx.today,
+    home: { latest: stats, next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
+    coaches: user.isAdmin ? coachList_() : []
+  };
+}
+
+function coachList_() {
+  var devices = deviceCounts_();
+  var now = now_();
+  return rows_(SHEETS.COACHES).filter(function (c) { return c['メールアドレス']; }).map(function (c) {
+    var email = String(c['メールアドレス']).toLowerCase();
+    var exp = String(c['登録コード期限'] || '');
+    return { email: email, name: c['氏名'], role: c['権限'], enabled: bool_(c['有効']),
+      devices: devices[email] || 0, codePending: !!(c['登録コードハッシュ'] && exp >= now), codeExpires: exp };
+  });
+}
+
+function addDays_(dateStr, days) {
+  var d = Calc.parseDate(dateStr);
+  d.setDate(d.getDate() + days);
+  return Utilities.formatDate(d, tz_(), 'yyyy-MM-dd');
+}
+
+/** 身長測定の自動提案：前回身長を測った日から height_interval_days 以上空いていれば TRUE */
+function suggestHeight_(ctx, dateStr) {
+  var interval = Calc.toNum(ctx.settings.height_interval_days) || 28;
+  var last = null;
+  ctx.sessions.forEach(function (s) { if (s.height && s.date < dateStr) last = s; });
+  return !last || Calc.daysBetween(last.date, dateStr) >= interval;
+}
+
+function api_suggestHeight(dateStr) {
+  requireCoach_();
+  return suggestHeight_(loadCtx_(), dateStr);
+}
+
+/** S2 測定日の作成 */
+function api_createSession(input) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var date = String(input.date || '').slice(0, 10);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error('日付を入力してください');
+    var id = 'S' + date.replace(/-/g, '');
+    var exists = rows_(SHEETS.SESSIONS).some(function (r) { return String(r['測定日ID']) === id; });
+    if (exists) throw new Error(date + ' の測定日は既にあります');
+    var ctx = loadCtx_();
+    var height = input.height === undefined || input.height === null ? suggestHeight_(ctx, date) : !!input.height;
+    var row = {
+      '測定日ID': id, '測定日': date, '区分': input.type || '定期', '身長測定': height,
+      '練習モード': input.mode || ctx.settings.training_mode || '冬季', '実施条件': input.conditions || '',
+      '作成者': user.name, '作成日時': now_()
+    };
+    appendRows_(SHEETS.SESSIONS, [row]);
+    return sessionView_(row);
+  });
+}
+
+/** 測定日の区分・身長測定・練習モード・実施条件の変更 */
+function api_updateSession(sessionId, input) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var row = rows_(SHEETS.SESSIONS).filter(function (r) { return String(r['測定日ID']) === sessionId; })[0];
+    if (!row) throw new Error('測定日が見つかりません');
+    var changes = {};
+    if (input.type !== undefined) changes['区分'] = input.type;
+    if (input.height !== undefined) changes['身長測定'] = !!input.height;
+    if (input.mode !== undefined) changes['練習モード'] = input.mode;
+    if (input.conditions !== undefined) changes['実施条件'] = input.conditions;
+    updateRow_(SHEETS.SESSIONS, row._row, changes);
+    logChanges_(SHEETS.SESSIONS, sessionId, row, changes, user.name);
+    var updated = {};
+    Object.keys(row).forEach(function (k) { updated[k] = row[k]; });
+    Object.keys(changes).forEach(function (k) { updated[k] = changes[k]; });
+    return sessionView_(updated);
+  });
+}
+
+/**
+ * S3・S4 測定入力用。その測定日の全選手・全項目の記録と、前回の記録。
+ */
+function api_getEntry(sessionId) {
+  requireCoach_();
+  var ctx = loadCtx_();
+  var session = ctx.sessions[ctx.sessionIndex[sessionId]];
+  if (!session) throw new Error('測定日が見つかりません');
+  var players = sortPlayers_(ctx.players.filter(function (p) {
+    if (p.status === '在籍') return true;
+    // 在籍以外でも、この測定日に記録があれば表示する（後から状態を変えた場合）
+    return ctx.items.some(function (it) { return recordsOf_(ctx, sessionId, p.id, it.code).length; });
+  }).map(function (p) {
+    var q = {};
+    Object.keys(p).forEach(function (k) { q[k] = p[k]; });
+    q.grade = Calc.grade(p.entryYear, session.date);
+    return q;
+  }));
+  var entries = {};
+  players.forEach(function (p) {
+    ctx.items.forEach(function (it) {
+      var recs = recordsOf_(ctx, sessionId, p.id, it.code);
+      var prev = prevRep_(ctx, sessionId, p.id, it.code);
+      var prevRow = prev ? prev.rep.row : null;
+      if (!recs.length && !prev) return;
+      entries[p.id + '|' + it.code] = {
+        records: recs.map(function (r) { var c = {}; Object.keys(r).forEach(function (k) { if (k !== '_row') c[k] = r[k]; }); return c; }),
+        prev: prev ? {
+          date: prev.session.date, value: prev.rep.value, valueType: prev.rep.valueType,
+          weight: prevRow.weight, reps: prevRow.reps, raw: prevRow.value, form: prevRow.form, aids: prevRow.aids
+        } : null
+      };
+    });
+  });
+  return { session: session, players: players, entries: entries };
+}
+
+/**
+ * 測定記録の保存。entries: [{playerId, itemCode, recordId?, value?, weight?, reps?, valueType?,
+ *   form?, aids?, reason?, note?}]
+ */
+function api_saveRecords(sessionId, entries) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var ctx = loadCtx_();
+    if (ctx.sessionIndex[sessionId] === undefined) throw new Error('測定日が見つかりません');
+    var ts = now_();
+    var appended = [];
+    var updated = 0, unchanged = 0;
+    var touched = {};
+    var table = readTable_(SHEETS.RECORDS);
+
+    (entries || []).forEach(function (e) {
+      var item = ctx.itemByCode[e.itemCode];
+      if (!item) throw new Error('測定項目 ' + e.itemCode + ' がありません');
+      if (!ctx.playerById[e.playerId]) throw new Error('選手 ' + e.playerId + ' がいません');
+      var row = buildRecordRow_(e, item, ctx.settings);
+
+      var existing = null;
+      var list = recordsOf_(ctx, sessionId, e.playerId, e.itemCode);
+      if (e.recordId) existing = list.filter(function (r) { return r.id === e.recordId; })[0] || null;
+      else if (list.length) existing = list[0];
+
+      if (existing) {
+        var before = table.rows.filter(function (r) { return r._row === existing._row; })[0];
+        var diff = false;
+        Object.keys(row).forEach(function (k) { if (!sameValue_(before[k], row[k])) diff = true; });
+        if (!diff) { unchanged++; return; }
+        row['更新日時'] = ts;
+        row['入力者'] = user.name;
+        updateRow_(SHEETS.RECORDS, existing._row, row);
+        logChanges_(SHEETS.RECORDS, existing.id, before, row, user.name);
+        table = readTable_(SHEETS.RECORDS);
+        updated++;
+      } else {
+        if (!row['未実施理由'] && row['値'] === '' && row['重量kg'] === '') return;
+        row['記録ID'] = uuid_();
+        row['測定日ID'] = sessionId;
+        row['選手ID'] = e.playerId;
+        row['項目コード'] = e.itemCode;
+        row['入力者'] = user.name;
+        row['入力日時'] = ts;
+        row['更新日時'] = ts;
+        appended.push(row);
+      }
+      if (item.big3) touched[e.playerId + '|' + e.itemCode] = true;
+    });
+    appendRows_(SHEETS.RECORDS, appended);
+
+    // 目標の更新
+    var goalCount = 0;
+    if (Object.keys(touched).length) {
+      var fresh = loadCtx_();
+      Object.keys(touched).forEach(function (k) {
+        var parts = k.split('|');
+        upsertGoal_(fresh, sessionId, parts[0], parts[1], user.name);
+        goalCount++;
+      });
+    }
+    return { added: appended.length, updated: updated, unchanged: unchanged, goals: goalCount, savedAt: ts };
+  });
+}
+
+function buildRecordRow_(e, item, settings) {
+  var reason = e.reason ? String(e.reason) : '';
+  var row = {
+    '値': '', '重量kg': '', '回数': '', '値種別': '', '推定1RMkg': '', '計算式': '',
+    'フォーム条件': e.form || '', '補助具': e.aids || '', '未実施理由': reason, '備考': e.note || ''
+  };
+  if (reason) return row;
+  if (item.inputType === '単一値') {
+    var v = Calc.toNum(e.value);
+    if (v !== null) { row['値'] = v; row['値種別'] = '実測'; }
+    return row;
+  }
+  var w = Calc.toNum(e.weight);
+  var r = Calc.toNum(e.reps);
+  if (w === null) return row;
+  if (w <= 0) throw new Error(item.name + 'の重量が正しくありません');
+  if (e.valueType === '実測') {
+    row['重量kg'] = w; row['回数'] = 1; row['値種別'] = '実測'; row['推定1RMkg'] = Calc.round1(w); row['計算式'] = '実測';
+    return row;
+  }
+  if (r === null || r < 1) throw new Error(item.name + 'の回数を入力してください');
+  var est = Calc.estimate1RM(w, r, settings);
+  row['重量kg'] = w; row['回数'] = Math.round(r); row['値種別'] = '推定';
+  row['推定1RMkg'] = est.value === null ? '' : est.value;
+  row['計算式'] = est.excluded ? est.formula + '（推定対象外）' : est.formula;
+  return row;
+}
+
+/** 測定記録を1件削除せずに空にする代わりに、未実施理由で扱う。削除APIは用意しない。 */
+
+// ----------------------------------------------------------------------
+// S5 選手詳細
+// ----------------------------------------------------------------------
+
+function api_getPlayerDetail(playerId) {
+  requireCoach_();
+  var ctx = loadCtx_();
+  var p = ctx.playerById[playerId];
+  if (!p) throw new Error('選手が見つかりません');
+  var big3 = big3Items_(ctx);
+  var rows = [];
+  ctx.sessions.forEach(function (s) {
+    var has = ctx.items.some(function (it) { return recordsOf_(ctx, s.id, p.id, it.code).length; });
+    if (!has) return;
+    var line = { session: s, grade: Calc.grade(p.entryYear, s.date), items: {}, goals: {} };
+    ctx.items.forEach(function (it) {
+      var recs = recordsOf_(ctx, s.id, p.id, it.code);
+      if (!recs.length) return;
+      var rep = Calc.representative(recs, it.inputType);
+      var row = rep.row || recs[0];
+      line.items[it.code] = {
+        status: rep.status, value: rep.value, valueType: rep.valueType || null,
+        weight: row.weight, reps: row.reps, form: row.form, aids: row.aids, reason: rep.reason || row.reason,
+        sets: recs.length
+      };
+      var g = ctx.goals[s.id + '|' + p.id + '|' + it.code];
+      if (g) line.goals[it.code] = { adopted: g.adopted, judgment: g.judgment, reason: g.reason };
+    });
+    var t = big3Of_(ctx, s.id, p.id);
+    line.big3 = { total: t.total, label: t.label, hasEstimate: t.hasEstimate, relative: t.relative };
+    line.ratios = {};
+    big3.forEach(function (it) {
+      var r = line.items[it.code];
+      if (r && r.status === 'ok' && t.bodyWeight) line.ratios[it.code] = Calc.round2(r.value / t.bodyWeight);
+    });
+    rows.push(line);
+  });
+
+  // 条件の違い：前回と比べてフォーム条件・補助具・実施条件が違う記録に印
+  var lastCond = {};
+  rows.forEach(function (line) {
+    Object.keys(line.items).forEach(function (code) {
+      var r = line.items[code];
+      if (r.status !== 'ok') return;
+      var cond = [r.form || '', r.aids || '', line.session.conditions || ''].join('|');
+      if (lastCond[code] !== undefined && lastCond[code] !== cond) r.condChanged = true;
+      lastCond[code] = cond;
+    });
+  });
+
+  var summary = {};
+  function seriesChange(getter, digits) {
+    var vals = rows.map(getter).filter(function (v) { return v !== null && v !== undefined; });
+    if (!vals.length) return null;
+    var cur = vals[vals.length - 1];
+    return {
+      current: cur, first: vals[0], prev: vals.length > 1 ? vals[vals.length - 2] : null,
+      fromFirst: vals.length > 1 ? Calc.change(cur, vals[0], digits) : null,
+      fromPrev: vals.length > 1 ? Calc.change(cur, vals[vals.length - 2], digits) : null
+    };
+  }
+  ctx.items.forEach(function (it) {
+    summary[it.code] = seriesChange(function (l) {
+      var r = l.items[it.code]; return r && r.status === 'ok' ? r.value : null;
+    }, 1);
+  });
+  summary.big3 = seriesChange(function (l) { return l.big3.total; }, 1);
+  summary.relative = seriesChange(function (l) { return l.big3.relative; }, 2);
+
+  var view = {};
+  Object.keys(p).forEach(function (k) { view[k] = p[k]; });
+  return { player: view, rows: rows.reverse(), summary: summary };
+}
+
+// ----------------------------------------------------------------------
+// S6 目標・練習重量 / S7 印刷用一覧
+// ----------------------------------------------------------------------
+
+function api_getReport(sessionId) {
+  var user = requireCoach_();
+  var ctx = loadCtx_();
+  var idx = ctx.sessionIndex[sessionId];
+  var session = ctx.sessions[idx];
+  if (!session) throw new Error('測定日が見つかりません');
+
+  // 目標が未作成の記録があれば作る（setup 前のデータ・シートで直接入力した記録など）
+  var missingGoals = [];
+  var big3 = big3Items_(ctx);
+  ctx.players.forEach(function (p) {
+    big3.forEach(function (it) {
+      if (!ctx.goals[sessionId + '|' + p.id + '|' + it.code] &&
+          repOf_(ctx, sessionId, p.id, it.code).status === Calc.STATUS.OK) missingGoals.push([p.id, it.code]);
+    });
+  });
+  if (missingGoals.length) {
+    withLock_(function () {
+      var fresh = loadCtx_();
+      missingGoals.forEach(function (m) { upsertGoal_(fresh, sessionId, m[0], m[1], user.name); });
+    });
+    ctx = loadCtx_();
+  }
+
+  var next = ctx.sessions[idx + 1] || null;
+  var nextDate = next ? next.date : addDays_(session.date, Calc.toNum(ctx.settings.measure_interval_days) || 14);
+  var cycle = cycleFor_(ctx.cycles, session.mode);
+
+  var players = sortPlayers_(ctx.players.filter(function (p) {
+    if (p.status === '在籍') return true;
+    return ctx.items.some(function (it) { return recordsOf_(ctx, sessionId, p.id, it.code).length; });
+  }).map(function (p) {
+    var q = {};
+    Object.keys(p).forEach(function (k) { q[k] = p[k]; });
+    q.grade = Calc.grade(p.entryYear, session.date);
+    return q;
+  }));
+
+  var list = players.map(function (p) {
+    var w = repOf_(ctx, sessionId, p.id, WEIGHT_CODE);
+    var wPrev = prevRep_(ctx, sessionId, p.id, WEIGHT_CODE);
+    var weight = {
+      status: w.status, value: w.value, reason: w.reason || '',
+      diff: w.status === 'ok' && wPrev ? Calc.change(w.value, wPrev.rep.value).diff : null,
+      direction: w.status === 'ok' && wPrev ? Calc.weightDirection(p.weightGoal, w.value, wPrev.rep.value, ctx.settings) : ''
+    };
+
+    var items = {};
+    big3.forEach(function (it) {
+      var rep = repOf_(ctx, sessionId, p.id, it.code);
+      var prev = prevRep_(ctx, sessionId, p.id, it.code);
+      var history = [];
+      for (var k = 0; k < 3; k++) {
+        var h = prevRep_(ctx, sessionId, p.id, it.code, k);
+        if (!h) break;
+        history.push({ date: h.session.date, value: h.rep.value, valueType: h.rep.valueType });
+      }
+      var goalRow = ctx.goals[sessionId + '|' + p.id + '|' + it.code];
+      var goal;
+      var maxForPlan = null;
+      var carried = false;
+      if (rep.status === 'ok' && goalRow) {
+        goal = { id: goalRow.id, adopted: goalRow.adopted, auto: goalRow.auto, override: goalRow.override,
+          judgment: goalRow.judgment, autoJudgment: goalRow.autoJudgment, reason: goalRow.reason,
+          overrideBy: goalRow.overrideBy, increment: goalRow.increment, carried: false };
+        maxForPlan = rep.value;
+      } else {
+        // 未実施・推定対象外：前回の採用目標と練習重量を引き継ぐ
+        var pg = prevGoal_(ctx, sessionId, p.id, it.code);
+        goal = { id: null, adopted: pg ? pg.goal.adopted : null, auto: null, override: null,
+          judgment: pg ? '前回から引継ぎ' : '', reason: '', carried: true };
+        maxForPlan = prev ? prev.rep.value : null;
+        carried = true;
+      }
+      var plan = Calc.trainingPlan(maxForPlan, cycle, ctx.settings).map(function (pl) {
+        var adj = ctx.adjust[sessionId + '|' + p.id + '|' + it.code + '|' + pl.n];
+        if (adj) {
+          pl.auto = { weight: pl.weight, reps: pl.reps, sets: pl.sets };
+          if (adj.weight !== null) pl.weight = adj.weight;
+          if (adj.reps !== null) pl.reps = adj.reps;
+          if (adj.sets !== null) pl.sets = adj.sets;
+          pl.adjusted = true;
+          pl.adjustReason = adj.reason;
+        }
+        return pl;
+      });
+      var row = rep.row || {};
+      var prevRow = prev ? prev.rep.row : null;
+      var condChanged = !!(rep.status === 'ok' && prevRow &&
+        ((row.form || '') !== (prevRow.form || '') || (row.aids || '') !== (prevRow.aids || '') ||
+         (session.conditions || '') !== (prev.session.conditions || '')));
+      items[it.code] = {
+        status: rep.status, value: rep.value, valueType: rep.valueType || null, reason: rep.reason || '',
+        weight: row.weight, reps: row.reps,
+        diff: rep.status === 'ok' && prev ? Calc.change(rep.value, prev.rep.value).diff : null,
+        history: history, goal: goal, plan: plan, planCarried: carried, condChanged: condChanged
+      };
+    });
+
+    var t = big3Of_(ctx, sessionId, p.id);
+    var tPrev = null;
+    for (var i = idx - 1; i >= 0; i--) {
+      var bt = big3Of_(ctx, ctx.sessions[i].id, p.id);
+      if (bt.total !== null) { tPrev = bt; break; }
+    }
+    return {
+      player: p, weight: weight, items: items,
+      big3: { total: t.total, label: t.label, hasEstimate: t.hasEstimate, relative: t.relative,
+        diff: t.total !== null && tPrev ? Calc.change(t.total, tPrev.total).diff : null,
+        relDiff: t.relative !== null && tPrev && tPrev.relative !== null ? Calc.change(t.relative, tPrev.relative, 2).diff : null }
+    };
+  });
+
+  return {
+    session: session, nextDate: nextDate, nextIsPlanned: !next, cycle: cycle,
+    items: big3, rows: list, settings: ctx.settings
+  };
+}
+
+/** S6 目標の上書き。value を空にすると上書きを取り消す */
+function api_overrideGoal(sessionId, playerId, itemCode, value, reason) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var ctx = loadCtx_();
+    var g = ctx.goals[sessionId + '|' + playerId + '|' + itemCode];
+    if (!g) throw new Error('この選手・種目の目標はまだありません（今回の記録を先に保存してください）');
+    var v = Calc.toNum(value);
+    if (value !== '' && value !== null && v === null) throw new Error('目標重量は数値で入力してください');
+    if (v !== null && !String(reason || '').trim()) throw new Error('上書きの理由を入力してください');
+    var changes = v !== null ? {
+      '上書き目標kg': v, '採用目標kg': v, '判定': Calc.JUDGE.OVERRIDE,
+      '上書き理由': String(reason).trim(), '上書き者': user.name, '更新日時': now_()
+    } : {
+      '上書き目標kg': '', '採用目標kg': g.auto, '判定': g.autoJudgment,
+      '上書き理由': '', '上書き者': '', '更新日時': now_()
+    };
+    var before = { '上書き目標kg': g.override, '採用目標kg': g.adopted, '判定': g.judgment,
+      '上書き理由': g.reason, '上書き者': g.overrideBy };
+    updateRow_(SHEETS.GOALS, g._row, changes);
+    logChanges_(SHEETS.GOALS, g.id, before, changes, user.name);
+    return { ok: true };
+  });
+}
+
+/** S6 練習重量の個別調整（表示のみ変更し、記録として残す）。weight を空にすると調整を取り消す */
+function api_saveAdjustment(sessionId, playerId, itemCode, n, weight, reps, sets, reason) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var ctx = loadCtx_();
+    var key = sessionId + '|' + playerId + '|' + itemCode + '|' + n;
+    var existing = ctx.adjust[key];
+    var target = sessionId + '/' + playerId + '/' + itemCode + '/' + n + '回目';
+    var w = Calc.toNum(weight);
+    if (w === null) {
+      if (existing) {
+        logChanges_(SHEETS.ADJUST, target, { '重量kg': existing.weight }, { '重量kg': '（調整を取り消し）' }, user.name);
+        sheet_(SHEETS.ADJUST).deleteRow(existing._row);
+        invalidate_(SHEETS.ADJUST);
+      }
+      return { ok: true };
+    }
+    var row = { '重量kg': w, '回数': Calc.toNum(reps), 'セット数': Calc.toNum(sets), '理由': reason || '',
+      '入力者': user.name, '更新日時': now_() };
+    if (existing) {
+      updateRow_(SHEETS.ADJUST, existing._row, row);
+      logChanges_(SHEETS.ADJUST, target, { '重量kg': existing.weight, '回数': existing.reps, 'セット数': existing.sets,
+        '理由': existing.reason }, row, user.name);
+    } else {
+      row['測定日ID'] = sessionId; row['選手ID'] = playerId; row['項目コード'] = itemCode; row['回目'] = n;
+      appendRows_(SHEETS.ADJUST, [row]);
+      logChanges_(SHEETS.ADJUST, target, {}, row, user.name);
+    }
+    return { ok: true };
+  });
+}
+
+// ----------------------------------------------------------------------
+// S8 名簿・設定（管理者のみ）
+// ----------------------------------------------------------------------
+
+var PLAYER_FIELDS_ = ['氏名', 'ふりがな', '入学年度', '在籍状況', 'ポジション', 'サブポジション', '投打', '体重目標',
+  '目標体重kg', '備考'];
+
+function api_savePlayer(input) {
+  var user = requireAdmin_();
+  return withLock_(function () { return savePlayerInternal_(input, user.name); });
+}
+
+function savePlayerInternal_(input, actor) {
+  if (!String(input['氏名'] || '').trim()) throw new Error('氏名を入力してください');
+  var entryYear = Calc.toNum(input['入学年度']);
+  if (entryYear === null) throw new Error('入学年度を入力してください');
+  var all = rows_(SHEETS.PLAYERS);
+  var values = {};
+  PLAYER_FIELDS_.forEach(function (f) {
+    if (input[f] !== undefined) values[f] = typeof input[f] === 'string' ? input[f].trim() : input[f];
+  });
+  values['入学年度'] = entryYear;
+  if (values['目標体重kg'] !== undefined) {
+    values['目標体重kg'] = Calc.toNum(values['目標体重kg']) === null ? '' : Calc.toNum(values['目標体重kg']);
+  }
+  values['更新日時'] = now_();
+  var id = input['選手ID'] ? String(input['選手ID']) : '';
+  if (id) {
+    var row = all.filter(function (r) { return String(r['選手ID']) === id; })[0];
+    if (!row) throw new Error('選手が見つかりません');
+    updateRow_(SHEETS.PLAYERS, row._row, values);
+    logChanges_(SHEETS.PLAYERS, id, row, values, actor);
+    return { id: id };
+  }
+  var prefix = 'P' + entryYear + '-';
+  var maxSeq = 0;
+  all.forEach(function (r) {
+    var s = String(r['選手ID']);
+    if (s.indexOf(prefix) === 0) maxSeq = Math.max(maxSeq, Number(s.slice(prefix.length)) || 0);
+  });
+  id = prefix + ('00' + (maxSeq + 1)).slice(-3);
+  values['選手ID'] = id;
+  values['在籍状況'] = values['在籍状況'] || '在籍';
+  values['登録日時'] = now_();
+  appendRows_(SHEETS.PLAYERS, [values]);
+  logChanges_(SHEETS.PLAYERS, id, {}, values, actor);
+  return { id: id };
+}
+
+function api_saveCoach(input) {
+  var user = requireAdmin_();
+  return withLock_(function () {
+    var email = String(input.email || '').trim().toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+$/.test(email)) throw new Error('メールアドレスを正しく入力してください');
+    var role = input.role === '管理者' ? '管理者' : '入力者';
+    var enabled = input.enabled !== false;
+    if (email === user.email && (!enabled || role !== '管理者')) {
+      throw new Error('自分自身の管理者権限は外せません（他の管理者に依頼してください）');
+    }
+    var row = rows_(SHEETS.COACHES).filter(function (c) {
+      return String(c['メールアドレス']).trim().toLowerCase() === email;
+    })[0];
+    var values = { 'メールアドレス': email, '氏名': input.name || '', '権限': role, '有効': enabled };
+    if (row) {
+      updateRow_(SHEETS.COACHES, row._row, values);
+      logChanges_(SHEETS.COACHES, email, row, values, user.name);
+      if (!enabled) revokeDevices_(email, user.name);
+      return { ok: true };
+    }
+    appendRows_(SHEETS.COACHES, [values]);
+    logChanges_(SHEETS.COACHES, email, {}, values, user.name);
+    // 新しく登録したコーチには、すぐ登録コードを発行する
+    return { ok: true, login: enabled ? issueLoginCode_(email, user.name) : null };
+  });
+}
+
+/** 登録コードを（再）発行する。端末の機種変更・コードの期限切れのとき */
+function api_issueLoginCode(email) {
+  var user = requireAdmin_();
+  return withLock_(function () { return issueLoginCode_(email, user.name); });
+}
+
+/** コーチの全端末をログアウトさせる（端末の紛失時など） */
+function api_revokeDevices(email) {
+  var user = requireAdmin_();
+  return withLock_(function () { return { revoked: revokeDevices_(email, user.name) }; });
+}
+
+function api_saveSetting(key, value) {
+  var user = requireAdmin_();
+  return withLock_(function () {
+    var row = rows_(SHEETS.SETTINGS).filter(function (r) { return String(r['設定キー']) === key; })[0];
+    if (!row) throw new Error('設定キー ' + key + ' がありません');
+    var v = value;
+    if (v !== '' && !isNaN(Number(v))) v = Number(v);
+    if (key === 'formula' && ['Epley', 'Brzycki'].indexOf(v) < 0) throw new Error('式は Epley か Brzycki です');
+    updateRow_(SHEETS.SETTINGS, row._row, { '値': v });
+    logChanges_(SHEETS.SETTINGS, key, row, { '値': v }, user.name);
+    return { ok: true };
+  });
+}
+
+/** 練習サイクルをまとめて置き換える。rows: [{mode, n, pct, reps, sets}] */
+function api_saveCycles(list) {
+  var user = requireAdmin_();
+  return withLock_(function () {
+    var clean = (list || []).filter(function (c) { return c.mode && Calc.toNum(c.pct) !== null; }).map(function (c) {
+      var pct = Calc.toNum(c.pct);
+      if (pct > 1.5) pct = pct / 100;
+      return { 'モード': String(c.mode), '回目': Calc.toNum(c.n), '割合': pct, '回数': Calc.toNum(c.reps),
+        'セット数': Calc.toNum(c.sets) };
+    });
+    var before = rows_(SHEETS.CYCLES).map(function (r) {
+      return [r['モード'], r['回目'], r['割合'], r['回数'], r['セット数']].join('/');
+    }).join(' ; ');
+    var sh = sheet_(SHEETS.CYCLES);
+    if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).clearContent();
+    invalidate_(SHEETS.CYCLES);
+    appendRows_(SHEETS.CYCLES, clean);
+    var after = clean.map(function (r) {
+      return [r['モード'], r['回目'], r['割合'], r['回数'], r['セット数']].join('/');
+    }).join(' ; ');
+    logChanges_(SHEETS.CYCLES, '練習サイクル', { '内容': before }, { '内容': after }, user.name);
+    return { ok: true };
+  });
+}
+
+/** S8 測定項目の有効・無効、入力範囲の変更（行の追加はスプレッドシートで行う） */
+function api_saveItem(code, input) {
+  var user = requireAdmin_();
+  return withLock_(function () {
+    var row = rows_(SHEETS.ITEMS).filter(function (r) { return String(r['項目コード']) === code; })[0];
+    if (!row) throw new Error('測定項目がありません');
+    var changes = {};
+    if (input.enabled !== undefined) changes['有効'] = !!input.enabled;
+    if (input.lower !== undefined) changes['入力下限'] = Calc.toNum(input.lower) === null ? '' : Calc.toNum(input.lower);
+    if (input.upper !== undefined) changes['入力上限'] = Calc.toNum(input.upper) === null ? '' : Calc.toNum(input.upper);
+    if (input.note !== undefined) changes['備考'] = input.note;
+    updateRow_(SHEETS.ITEMS, row._row, changes);
+    logChanges_(SHEETS.ITEMS, code, row, changes, user.name);
+    return { ok: true };
+  });
+}
+
+function api_getHistory(limit) {
+  requireAdmin_();
+  var rows = rows_(SHEETS.HISTORY);
+  return rows.slice(-1 * (limit || 50)).reverse().map(function (r) {
+    return { at: r['日時'], by: r['操作者'], sheet: r['シート名'], target: r['対象ID'], col: r['列名'],
+      before: r['変更前'], after: r['変更後'] };
+  });
+}
+
+// ======================================================================
+// Auth.js
+// ======================================================================
+/**
+ * 権限（2章）とログイン。
+ *
+ * アプリ（GitHub Pages の画面）は、Webアプリの URL に JSON を POST して GAS を呼ぶ。
+ * Webアプリは「自分（部アカウント）として実行・全員がアクセス可」で公開するため、
+ * 誰が呼んだかは「端末トークン」で判定する。
+ *
+ *  1. 管理者がコーチを登録し、登録コード（8文字・7日間有効・1回限り）を発行して本人に渡す
+ *  2. コーチはアプリでメールアドレスと登録コードを入力する → 端末トークンを発行（端末に保存）
+ *  3. 以後のリクエストは端末トークンで本人を確認する。コーチを無効にすると全端末が使えなくなる
+ *
+ * トークンと登録コードはハッシュ（SHA-256）だけをシートに保存する。
+ */
+var REQUEST_EMAIL_ = null;   // doPost で確認した本人のメールアドレス
+var REQUEST_MODE_ = false;   // doPost 経由のときは Session を使わない
+
+var CODE_ALPHABET_ = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 紛らわしい I O 0 1 を除く
+var CODE_VALID_DAYS_ = 7;
+var MAX_LOGIN_FAILURES_ = 5;
+var TOKEN_TOUCH_INTERVAL_MS_ = 60 * 60 * 1000;
+
+function currentEmail_() {
+  if (REQUEST_MODE_) return REQUEST_EMAIL_ || '';
+  var email = '';
+  try { email = Session.getActiveUser().getEmail() || ''; } catch (e) { email = ''; }
+  return email.trim().toLowerCase();
+}
+
+function findCoach_(email) {
+  if (!email) return null;
+  var coach = null;
+  rows_(SHEETS.COACHES).forEach(function (c) {
+    if (String(c['メールアドレス']).trim().toLowerCase() === email && bool_(c['有効'])) coach = c;
+  });
+  return coach;
+}
+
+/** @return {{email:string, name:string, role:string, isAdmin:boolean}} */
+function requireCoach_() {
+  var email = currentEmail_();
+  var coach = findCoach_(email);
+  if (!coach) throw authError_('権限がありません');
+  return {
+    email: email,
+    name: String(coach['氏名'] || email),
+    role: String(coach['権限'] || '入力者'),
+    isAdmin: coach['権限'] === '管理者'
+  };
+}
+
+function requireAdmin_() {
+  var user = requireCoach_();
+  if (!user.isAdmin) throw new Error('この操作は管理者のみできます');
+  return user;
+}
+
+function authError_(msg) {
+  var e = new Error(msg);
+  e.code = 'AUTH';
+  return e;
+}
+
+function sha256_(text) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(text), Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { var v = (b < 0 ? b + 256 : b).toString(16); return v.length === 1 ? '0' + v : v; }).join('');
+}
+
+function randomCode_(length) {
+  // UUID v4 の乱数部分から文字を作る
+  var hex = (Utilities.getUuid() + Utilities.getUuid()).replace(/[^0-9a-f]/g, '');
+  var out = '';
+  for (var i = 0; out.length < length && i + 2 <= hex.length; i += 2) {
+    out += CODE_ALPHABET_.charAt(parseInt(hex.substr(i, 2), 16) % CODE_ALPHABET_.length);
+  }
+  return out;
+}
+
+function normalizeCode_(code) {
+  return String(code || '').toUpperCase().replace(/[\s-]/g, '');
+}
+
+/** 登録コードを発行する（管理者が実行）。コードそのものは返り値でだけ渡し、シートにはハッシュを残す */
+function issueLoginCode_(email, actor) {
+  email = String(email || '').trim().toLowerCase();
+  var row = rows_(SHEETS.COACHES).filter(function (c) {
+    return String(c['メールアドレス']).trim().toLowerCase() === email;
+  })[0];
+  if (!row) throw new Error('コーチ ' + email + ' が登録されていません');
+  var code = randomCode_(8);
+  var expires = new Date(Date.now() + CODE_VALID_DAYS_ * 86400000);
+  updateRow_(SHEETS.COACHES, row._row, {
+    '登録コードハッシュ': sha256_(email + ':' + code),
+    '登録コード期限': Utilities.formatDate(expires, tz_(), 'yyyy-MM-dd HH:mm:ss'),
+    'ログイン失敗回数': 0
+  });
+  logChanges_(SHEETS.COACHES, email, { '登録コード': '' }, { '登録コード': '発行（' + CODE_VALID_DAYS_ + '日間有効）' }, actor);
+  return { email: email, code: code.slice(0, 4) + '-' + code.slice(4), expires: Utilities.formatDate(expires, tz_(), 'yyyy-MM-dd HH:mm') };
+}
+
+/** ログイン：メールアドレス＋登録コード → 端末トークン */
+function login_(email, code, deviceName) {
+  return withLock_(function () {
+    email = String(email || '').trim().toLowerCase();
+    code = normalizeCode_(code);
+    var generic = 'メールアドレスまたは登録コードが違います';
+    var row = rows_(SHEETS.COACHES).filter(function (c) {
+      return String(c['メールアドレス']).trim().toLowerCase() === email;
+    })[0];
+    if (!row || !bool_(row['有効'])) throw authError_(generic);
+    var failures = Number(row['ログイン失敗回数']) || 0;
+    if (failures >= MAX_LOGIN_FAILURES_) {
+      throw authError_('失敗が続いたため、この登録コードは使えなくなりました。管理者に新しいコードの発行を依頼してください');
+    }
+    var hash = String(row['登録コードハッシュ'] || '');
+    var expires = String(row['登録コード期限'] || '');
+    var expired = !expires || expires < now_();
+    if (!hash || expired || hash !== sha256_(email + ':' + code)) {
+      updateRow_(SHEETS.COACHES, row._row, { 'ログイン失敗回数': failures + 1 });
+      throw authError_(hash && expired ? '登録コードの有効期限が切れています。管理者に新しいコードの発行を依頼してください' : generic);
+    }
+    // コードは1回限り
+    updateRow_(SHEETS.COACHES, row._row, { '登録コードハッシュ': '', '登録コード期限': '', 'ログイン失敗回数': 0 });
+    var token = randomCode_(12) + uuidCompact_() + uuidCompact_();
+    appendRows_(SHEETS.DEVICES, [{
+      'トークンハッシュ': sha256_(token), 'メールアドレス': email, '端末名': String(deviceName || '').slice(0, 80),
+      '発行日時': now_(), '最終利用日時': now_(), '有効': true
+    }]);
+    logChanges_(SHEETS.DEVICES, email, { 'ログイン': '' }, { 'ログイン': String(deviceName || '端末').slice(0, 80) }, row['氏名'] || email);
+    return { token: token, email: email, name: row['氏名'] || email, role: row['権限'] || '入力者' };
+  });
+}
+
+function uuidCompact_() {
+  return Utilities.getUuid().replace(/-/g, '');
+}
+
+/** 端末トークンを確認して本人のメールアドレスを返す。無効なら AUTH エラー */
+function verifyToken_(token) {
+  if (!token || String(token).length < 40) throw authError_('ログインしてください');
+  var hash = sha256_(token);
+  var t = readTable_(SHEETS.DEVICES);
+  var dev = t.rows.filter(function (r) { return r['トークンハッシュ'] === hash; })[0];
+  if (!dev || !bool_(dev['有効'])) throw authError_('ログインの有効期限が切れました。もう一度ログインしてください');
+  var email = String(dev['メールアドレス']).toLowerCase();
+  if (!findCoach_(email)) throw authError_('権限がありません');
+  // 最終利用日時は1時間に1回だけ書く（書き込みを減らす）
+  var last = Date.parse(String(dev['最終利用日時']).replace(' ', 'T') + '+09:00');
+  if (!last || Date.now() - last > TOKEN_TOUCH_INTERVAL_MS_) {
+    var col = t.headers.indexOf('最終利用日時') + 1;
+    if (col > 0) sheet_(SHEETS.DEVICES).getRange(dev._row, col).setValue(now_());
+  }
+  return email;
+}
+
+/** この端末をログアウト */
+function logout_(token) {
+  if (!token) return { ok: true };
+  var hash = sha256_(token);
+  return withLock_(function () {
+    var dev = rows_(SHEETS.DEVICES).filter(function (r) { return r['トークンハッシュ'] === hash; })[0];
+    if (dev) updateRow_(SHEETS.DEVICES, dev._row, { '有効': false });
+    return { ok: true };
+  });
+}
+
+/** コーチの全端末をログアウトさせる（管理者） */
+function revokeDevices_(email, actor) {
+  email = String(email || '').trim().toLowerCase();
+  var n = 0;
+  rows_(SHEETS.DEVICES).forEach(function (d) {
+    if (String(d['メールアドレス']).toLowerCase() === email && bool_(d['有効'])) {
+      updateRow_(SHEETS.DEVICES, d._row, { '有効': false });
+      n++;
+    }
+  });
+  if (n) logChanges_(SHEETS.DEVICES, email, { '有効な端末': n }, { '有効な端末': 0 }, actor);
+  return n;
+}
+
+function deviceCounts_() {
+  var counts = {};
+  rows_(SHEETS.DEVICES).forEach(function (d) {
+    if (!bool_(d['有効'])) return;
+    var e = String(d['メールアドレス']).toLowerCase();
+    counts[e] = (counts[e] || 0) + 1;
+  });
+  return counts;
+}
+
+// ======================================================================
+// Calc.js
+// ======================================================================
+/**
+ * 計算の共通関数（4章）。
+ *
+ * サーバー（GAS）と画面（ブラウザ）で同じ結果になるよう、全計算をこの1関数の中に閉じ込めている。
+ * 画面側へは Index.html から buildCalc_.toString() でソースごと埋め込むため、
+ * この関数の中から外側の変数・GASのサービスを参照してはいけない。
+ * Node の単体テスト（test/calc.test.js）からも同じファイルを読み込む。
+ */
+function buildCalc_() {
+  'use strict';
+
+  // 浮動小数点の誤差で丸めがずれないための許容値（9-1）
+  var EPS = 1e-9;
+
+  var STATUS = {
+    OK: 'ok',            // 代表値あり
+    EXCLUDED: 'excluded', // 回数が多く推定対象外
+    ABSENT: 'absent',     // 未実施理由あり
+    NONE: 'none'          // 記録なし
+  };
+
+  var JUDGE = {
+    UP: '増加',
+    HOLD_FIRST: '据え置き（初回）',
+    HOLD_DROP: '据え置き（低下）',
+    HOLD: '据え置き',
+    OVERRIDE: '上書き'
+  };
+
+  function isNum(v) {
+    return typeof v === 'number' && isFinite(v);
+  }
+
+  function toNum(v) {
+    if (v === null || v === undefined || v === '') return null;
+    var n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, '').trim());
+    return isFinite(n) ? n : null;
+  }
+
+  /** 四捨五入（0.5ちょうどは切り上げ）。digits 桁 */
+  function roundTo(x, digits) {
+    if (!isNum(x)) return null;
+    var p = Math.pow(10, digits || 0);
+    var sign = x < 0 ? -1 : 1;
+    return sign * Math.floor(Math.abs(x) * p + 0.5 + EPS) / p;
+  }
+
+  function round1(x) { return roundTo(x, 1); }
+  function round2(x) { return roundTo(x, 2); }
+
+  /** step 刻みに四捨五入 */
+  function roundStep(x, step) {
+    if (!isNum(x)) return null;
+    if (!step) return x;
+    return roundTo(Math.floor(x / step + 0.5 + EPS) * step, 4);
+  }
+
+  /** step 刻みに切り捨て */
+  function floorStep(x, step) {
+    if (!isNum(x)) return null;
+    if (!step) return x;
+    return roundTo(Math.floor(x / step + EPS) * step, 4);
+  }
+
+  function num(settings, key, fallback) {
+    var v = settings ? toNum(settings[key]) : null;
+    return v === null ? fallback : v;
+  }
+
+  // ---------- 4-1 推定1RM ----------
+
+  function epley(w, r) { return w * (1 + r / 30); }
+  function brzycki(w, r) { return w * 36 / (37 - r); }
+
+  var FORMULAS = { Epley: epley, Brzycki: brzycki };
+
+  /**
+   * @return {{value:number|null, formula:string, excluded:boolean}}
+   *   excluded=true は「回数が多いため推定対象外」
+   */
+  function estimate1RM(weight, reps, settings) {
+    var w = toNum(weight);
+    var r = toNum(reps);
+    var formula = (settings && settings.formula) || 'Epley';
+    if (!FORMULAS[formula]) formula = 'Epley';
+    if (w === null || r === null || w <= 0 || r < 1) {
+      return { value: null, formula: formula, excluded: false };
+    }
+    r = Math.round(r);
+    var maxReps = num(settings, 'max_reps_for_estimate', 10);
+    if (r > maxReps) return { value: null, formula: formula, excluded: true };
+    if (r === 1) return { value: round1(w), formula: formula, excluded: false };
+    return { value: round1(FORMULAS[formula](w, r)), formula: formula, excluded: false };
+  }
+
+  // ---------- 代表値 ----------
+
+  /**
+   * 同じ選手・測定日・項目の記録行から、その日の代表値を決める。
+   * row: {valueType:'推定'|'実測', weight, reps, est, value, reason}
+   * 単一値の項目は value、重量×回数の項目は 実測→weight / 推定→est を使う。
+   */
+  function representative(rows, inputType) {
+    rows = rows || [];
+    if (!rows.length) return { status: STATUS.NONE, value: null };
+    var valid = [];
+    var anyExcluded = false;
+    var reason = '';
+    rows.forEach(function (row) {
+      if (row.reason) { reason = reason || row.reason; return; }
+      if (inputType === '単一値') {
+        var v = toNum(row.value);
+        if (v !== null) valid.push({ value: v, valueType: '実測', row: row });
+        return;
+      }
+      if (row.valueType === '実測') {
+        var m = toNum(row.weight);
+        if (m !== null) valid.push({ value: m, valueType: '実測', row: row });
+        return;
+      }
+      var e = toNum(row.est);
+      if (e !== null) valid.push({ value: e, valueType: '推定', row: row });
+      else if (toNum(row.weight) !== null && toNum(row.reps) !== null) anyExcluded = true;
+    });
+    if (valid.length) {
+      var measured = valid.filter(function (x) { return x.valueType === '実測'; });
+      var pool = (inputType !== '単一値' && measured.length) ? measured : valid;
+      var best = pool[0];
+      pool.forEach(function (x) { if (x.value > best.value) best = x; });
+      return { status: STATUS.OK, value: best.value, valueType: best.valueType, row: best.row };
+    }
+    if (anyExcluded) return { status: STATUS.EXCLUDED, value: null, row: rows[0] };
+    if (reason) return { status: STATUS.ABSENT, value: null, reason: reason, row: rows[0] };
+    return { status: STATUS.NONE, value: null };
+  }
+
+  // ---------- 4-2 BIG3合計・相対筋力・変化 ----------
+
+  /**
+   * reps: BIG3対象項目の代表値の配列（representative の戻り値）
+   * @return {{total:number|null, okCount:number, itemCount:number, hasEstimate:boolean, label:string}}
+   */
+  function big3Total(reps) {
+    var ok = reps.filter(function (r) { return r && r.status === STATUS.OK; });
+    var hasEstimate = ok.some(function (r) { return r.valueType === '推定'; });
+    if (!reps.length || ok.length < reps.length) {
+      return {
+        total: null, okCount: ok.length, itemCount: reps.length, hasEstimate: hasEstimate,
+        label: ok.length ? ok.length + '種目のみ' : ''
+      };
+    }
+    var sum = 0;
+    ok.forEach(function (r) { sum += r.value; });
+    return { total: round1(sum), okCount: ok.length, itemCount: reps.length, hasEstimate: hasEstimate, label: '' };
+  }
+
+  function relative(total, bodyWeight) {
+    var t = toNum(total), bw = toNum(bodyWeight);
+    if (t === null || bw === null || bw <= 0) return null;
+    return round2(t / bw);
+  }
+
+  /** 変化量・変化率（%・小数1桁） */
+  function change(current, base, digits) {
+    var c = toNum(current), b = toNum(base);
+    if (c === null || b === null) return null;
+    var diff = roundTo(c - b, digits === undefined ? 1 : digits);
+    var rate = b === 0 ? null : round1((c - b) / b * 100);
+    return { diff: diff, rate: rate };
+  }
+
+  // ---------- 4-3 次回目標 ----------
+
+  /**
+   * @param o {current:number|null, previous:number|null, previousGoal:number|null,
+   *           increment:number, settings:object}
+   * current が null（今回未実施）のときは前回の採用目標を引き継ぐ。
+   * @return {{auto:number|null, judgment:string, increment:number, carried:boolean}}
+   */
+  function proposeGoal(o) {
+    var s = o.settings || {};
+    var step = num(s, 'plate_step', 2.5);
+    var capRate = num(s, 'increment_cap_rate', 0.05);
+    var holdMode = s.goal_hold_mode || 'current_floor';
+    var cur = toNum(o.current);
+    var prev = toNum(o.previous);
+    var prevGoal = toNum(o.previousGoal);
+
+    if (cur === null) {
+      return { auto: prevGoal, judgment: '', increment: 0, carried: true };
+    }
+    var holdValue = function () {
+      if (holdMode === 'carry_previous_goal' && prevGoal !== null) return prevGoal;
+      return floorStep(cur, step);
+    };
+    if (prev === null) {
+      return { auto: holdValue(), judgment: JUDGE.HOLD_FIRST, increment: 0, carried: false };
+    }
+    if (cur < prev - EPS) {
+      return { auto: holdValue(), judgment: JUDGE.HOLD_DROP, increment: 0, carried: false };
+    }
+    var inc = Math.min(toNum(o.increment) || 0, cur * capRate);
+    inc = roundTo(inc, 2);
+    var target = floorStep(cur + inc, step);
+    if (target <= cur + EPS) {
+      return { auto: target, judgment: JUDGE.HOLD, increment: inc, carried: false };
+    }
+    return { auto: target, judgment: JUDGE.UP, increment: inc, carried: false };
+  }
+
+  function adoptedGoal(auto, override) {
+    var ov = toNum(override);
+    return ov !== null ? ov : toNum(auto);
+  }
+
+  // ---------- 4-4 練習重量 ----------
+
+  /**
+   * cycle: [{n, pct, reps, sets}]（pct は 0.65 または 65 のどちらでも可）
+   */
+  function trainingPlan(max, cycle, settings) {
+    var m = toNum(max);
+    if (m === null) return [];
+    var step = num(settings, 'plate_step', 2.5);
+    var bar = num(settings, 'bar_weight', 20);
+    return (cycle || []).map(function (c) {
+      var pct = toNum(c.pct);
+      if (pct > 1.5) pct = pct / 100;
+      var w = roundStep(m * pct, step);
+      var belowBar = w < bar;
+      if (belowBar) w = bar;
+      return { n: c.n, pct: pct, weight: w, reps: toNum(c.reps), sets: toNum(c.sets), belowBar: belowBar };
+    });
+  }
+
+  // ---------- 7章 表示ルール ----------
+
+  /**
+   * 体重の変化を名簿の体重目標に照らして表示する。
+   * @return {string} 目標方向 / 維持 / 目標と逆方向 / ''
+   */
+  function weightDirection(goalType, current, previous, settings) {
+    var c = toNum(current), p = toNum(previous);
+    if (c === null || p === null || !goalType) return '';
+    var band = num(settings, 'maintain_band_rate', 0.02);
+    var d = c - p;
+    if (goalType === '維持') {
+      return Math.abs(d) <= p * band + EPS ? '維持' : '';
+    }
+    if (goalType === '増量') return d > EPS ? '目標方向' : '';
+    if (goalType === '減量') return d < -EPS ? '目標方向' : '';
+    return '';
+  }
+
+  /** 差分を記号つきの事実表示にする（色は使わない） */
+  function formatDiff(diff, unit) {
+    var d = toNum(diff);
+    if (d === null) return '';
+    unit = unit || '';
+    if (Math.abs(d) < EPS) return '±0' + unit;
+    return (d > 0 ? '⇑+' : '⇓−') + trimNum(Math.abs(d)) + unit;
+  }
+
+  function trimNum(x, digits) {
+    var n = toNum(x);
+    if (n === null) return '';
+    if (digits !== undefined) return n.toFixed(digits);
+    return String(roundTo(n, 2));
+  }
+
+  /** 範囲外・前回比の変化が大きい値の確認（5章） */
+  function needsConfirm(value, previous, lower, upper, settings) {
+    var v = toNum(value);
+    if (v === null) return '';
+    var lo = toNum(lower), hi = toNum(upper);
+    if ((lo !== null && v < lo) || (hi !== null && v > hi)) {
+      return '入力範囲（' + (lo === null ? '' : lo) + '〜' + (hi === null ? '' : hi) + '）の外です';
+    }
+    var p = toNum(previous);
+    var rate = num(settings, 'change_warn_rate', 0.15);
+    if (p !== null && p > 0 && Math.abs(v - p) >= p * rate - EPS) {
+      return '前回（' + trimNum(p) + '）から' + Math.round(Math.abs(v - p) / p * 100) + '%の変化です';
+    }
+    return '';
+  }
+
+  // ---------- 学年・日付 ----------
+
+  /** 4月始まりの年度 */
+  function fiscalYear(dateStr) {
+    var d = parseDate(dateStr);
+    var y = d.getFullYear();
+    return d.getMonth() + 1 >= 4 ? y : y - 1;
+  }
+
+  function grade(entryYear, dateStr) {
+    var ey = toNum(entryYear);
+    if (ey === null) return null;
+    return fiscalYear(dateStr) - ey + 1;
+  }
+
+  function parseDate(v) {
+    if (v instanceof Date) return v;
+    if (!v) return new Date();
+    var m = String(v).match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return new Date(v);
+  }
+
+  function daysBetween(a, b) {
+    var da = parseDate(a), db = parseDate(b);
+    var ua = Date.UTC(da.getFullYear(), da.getMonth(), da.getDate());
+    var ub = Date.UTC(db.getFullYear(), db.getMonth(), db.getDate());
+    return Math.round((ub - ua) / 86400000);
+  }
+
+  return {
+    EPS: EPS,
+    STATUS: STATUS,
+    JUDGE: JUDGE,
+    toNum: toNum,
+    roundTo: roundTo,
+    round1: round1,
+    round2: round2,
+    roundStep: roundStep,
+    floorStep: floorStep,
+    epley: epley,
+    brzycki: brzycki,
+    estimate1RM: estimate1RM,
+    representative: representative,
+    big3Total: big3Total,
+    relative: relative,
+    change: change,
+    proposeGoal: proposeGoal,
+    adoptedGoal: adoptedGoal,
+    trainingPlan: trainingPlan,
+    weightDirection: weightDirection,
+    formatDiff: formatDiff,
+    trimNum: trimNum,
+    needsConfirm: needsConfirm,
+    fiscalYear: fiscalYear,
+    grade: grade,
+    parseDate: parseDate,
+    daysBetween: daysBetween
+  };
+}
+
+var Calc = buildCalc_();
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { buildCalc_: buildCalc_, Calc: Calc };
+}
+
+// ======================================================================
+// CalcTests.js
+// ======================================================================
+/**
+ * 受け入れ基準 9-1 の単体テスト。
+ * GAS ではエディタから runCalcTests() を実行、Node では `npm test` で同じケースを実行する。
+ */
+function calcTestCases_(C) {
+  var S = {
+    formula: 'Epley', max_reps_for_estimate: 10,
+    increment_bench: 2.5, increment_squat: 5, increment_deadlift: 5,
+    increment_cap_rate: 0.05, plate_step: 2.5, bar_weight: 20,
+    goal_hold_mode: 'current_floor', maintain_band_rate: 0.02, change_warn_rate: 0.15
+  };
+  var WINTER = [
+    { n: 1, pct: 0.65, reps: 10, sets: 3 },
+    { n: 2, pct: 0.65, reps: 10, sets: 3 },
+    { n: 3, pct: 0.70, reps: 8, sets: 4 },
+    { n: 4, pct: 0.75, reps: 8, sets: 4 }
+  ];
+  function eq(actual, expected, label) {
+    if (actual !== expected) {
+      throw new Error(label + ': expected ' + JSON.stringify(expected) + ' but got ' + JSON.stringify(actual));
+    }
+  }
+  function est(w, r, s) { return C.estimate1RM(w, r, s || S).value; }
+  function rep(w, r, s) {
+    return C.representative([{ valueType: '推定', weight: w, reps: r, est: est(w, r, s) }], '重量×回数');
+  }
+  function weights(plan) { return plan.map(function (p) { return p.weight; }); }
+
+  return [
+    {
+      name: 'ベンチ（増加）', run: function () {
+        eq(est(50, 5), 58.3, '前回推定1RM');
+        eq(est(55, 5), 64.2, '推定1RM');
+        var g = C.proposeGoal({ current: 64.2, previous: 58.3, increment: S.increment_bench, settings: S });
+        eq(g.auto, 65.0, '次回目標');
+        eq(g.judgment, '増加', '判定');
+        var p = C.trainingPlan(64.2, WINTER, S);
+        eq(weights(p).join(','), '42.5,42.5,45,47.5', '練習重量');
+        eq(p[0].reps + 'x' + p[0].sets, '10x3', '1回目 回数×セット');
+        eq(p[2].reps + 'x' + p[2].sets, '8x4', '3回目 回数×セット');
+      }
+    },
+    {
+      name: 'スクワット（5%上限）', run: function () {
+        eq(est(75, 6), 90.0, '前回推定1RM');
+        eq(est(80, 6), 96.0, '推定1RM');
+        var g = C.proposeGoal({ current: 96.0, previous: 90.0, increment: S.increment_squat, settings: S });
+        eq(g.increment, 4.8, '増加幅');
+        eq(g.auto, 100.0, '次回目標');
+        eq(weights(C.trainingPlan(96.0, WINTER, S)).join(','), '62.5,62.5,67.5,72.5', '練習重量');
+      }
+    },
+    {
+      name: 'デッドリフト（低下）', run: function () {
+        eq(est(100, 5), 116.7, '前回推定1RM');
+        eq(est(95, 5), 110.8, '推定1RM');
+        var g = C.proposeGoal({ current: 110.8, previous: 116.7, increment: S.increment_deadlift, settings: S });
+        eq(g.judgment, '据え置き（低下）', '判定');
+        eq(g.auto, 110.0, '次回目標');
+      }
+    },
+    {
+      name: 'BIG3合計・相対筋力', run: function () {
+        var t = C.big3Total([rep(55, 5), rep(80, 6), rep(95, 5)]);
+        eq(t.total, 271.0, 'BIG3合計');
+        eq(t.hasEstimate, true, '推定を含む');
+        eq(C.relative(t.total, 65.0), 4.17, '相対筋力');
+      }
+    },
+    {
+      name: '初回', run: function () {
+        eq(est(50, 5), 58.3, '推定1RM');
+        var g = C.proposeGoal({ current: 58.3, previous: null, increment: S.increment_bench, settings: S });
+        eq(g.judgment, '据え置き（初回）', '判定');
+        eq(g.auto, 57.5, '次回目標');
+      }
+    },
+    {
+      name: '推定MAXが小さい', run: function () {
+        eq(est(30, 5), 35.0, '推定1RM');
+        var g = C.proposeGoal({ current: 35.0, previous: 33.3, increment: S.increment_bench, settings: S });
+        eq(g.increment, 1.75, '増加幅');
+        eq(g.auto, 35.0, '次回目標');
+        eq(g.judgment, '据え置き', '判定');
+      }
+    },
+    {
+      name: '回数が多い', run: function () {
+        var r = C.estimate1RM(40, 12, S);
+        eq(r.value, null, '推定1RM');
+        eq(r.excluded, true, '推定対象外');
+        var bench = rep(40, 12);
+        eq(bench.status, 'excluded', '代表値の状態');
+        var t = C.big3Total([bench, rep(80, 6), rep(95, 5)]);
+        eq(t.total, null, 'BIG3合計');
+        eq(t.label, '2種目のみ', '表示');
+        eq(C.relative(t.total, 65.0), null, '相対筋力');
+      }
+    },
+    {
+      name: 'バー重量未満', run: function () {
+        var p = C.trainingPlan(25.0, [{ n: 1, pct: 0.65, reps: 10, sets: 3 }], S);
+        eq(p[0].weight, 20, '練習重量');
+        eq(p[0].belowBar, true, 'バー重量で置き換え');
+      }
+    },
+    {
+      name: '1回の記録', run: function () {
+        eq(est(60, 1), 60.0, '推定1RM');
+        var r = rep(60, 1);
+        eq(r.valueType, '推定', '値種別');
+      }
+    },
+    {
+      name: '設定変更（increment_bench 2.5→5）', run: function () {
+        // 変更前に保存した目標（推定MAX 100 → +2.5）
+        var saved = C.proposeGoal({ current: 100, previous: 95, increment: S.increment_bench, settings: S }).auto;
+        var S2 = {};
+        Object.keys(S).forEach(function (k) { S2[k] = S[k]; });
+        S2.increment_bench = 5;
+        var g = C.proposeGoal({ current: 100, previous: 95, increment: S2.increment_bench, settings: S2 });
+        eq(g.auto, 105, '以後の目標に増加幅5kgが反映');
+        eq(saved, 102.5, '過去の保存値は変わらない');
+        // 推定MAXが小さい選手では 5% 上限が効く（64.2 + 3.21 = 67.41 → 65.0）
+        var g2 = C.proposeGoal({ current: 64.2, previous: 58.3, increment: S2.increment_bench, settings: S2 });
+        eq(g2.auto, 65.0, '5%上限');
+        // 保存済み値が変わらないことはサーバー側テスト（dev/smoke.js）でも確認する
+      }
+    },
+    {
+      name: '補助：実測と推定が両方ある日は実測が代表値', run: function () {
+        var r = C.representative([
+          { valueType: '推定', weight: 60, reps: 5, est: 70 },
+          { valueType: '実測', weight: 65, reps: 1, est: 65 }
+        ], '重量×回数');
+        eq(r.value, 65, '代表値');
+        eq(r.valueType, '実測', '値種別');
+      }
+    },
+    {
+      name: '補助：複数セットは推定1RMが最も高い行', run: function () {
+        var r = C.representative([
+          { valueType: '推定', weight: 50, reps: 5, est: 58.3 },
+          { valueType: '推定', weight: 55, reps: 5, est: 64.2 }
+        ], '重量×回数');
+        eq(r.value, 64.2, '代表値');
+      }
+    },
+    {
+      name: '補助：未実施は前回の採用目標を引き継ぐ', run: function () {
+        var g = C.proposeGoal({ current: null, previous: 58.3, previousGoal: 60, increment: 2.5, settings: S });
+        eq(g.auto, 60, '引き継ぎ');
+        eq(g.carried, true, '引き継ぎフラグ');
+      }
+    },
+    {
+      name: '補助：据え置きを前回目標の引き継ぎに切り替え', run: function () {
+        var S3 = { goal_hold_mode: 'carry_previous_goal', plate_step: 2.5, increment_cap_rate: 0.05 };
+        var g = C.proposeGoal({ current: 110.8, previous: 116.7, previousGoal: 120, increment: 5, settings: S3 });
+        eq(g.auto, 120, '前回目標');
+      }
+    },
+    {
+      name: '補助：Brzycki式', run: function () {
+        eq(C.estimate1RM(100, 5, { formula: 'Brzycki' }).value, 112.5, 'Brzycki');
+      }
+    },
+    {
+      name: '補助：体重の目標方向', run: function () {
+        eq(C.weightDirection('増量', 66, 65, S), '目標方向', '増量');
+        eq(C.weightDirection('減量', 66, 65, S), '', '減量で増えた');
+        eq(C.weightDirection('維持', 66.3, 65, S), '維持', '維持±2%');
+        eq(C.weightDirection('維持', 66.4, 65, S), '', '維持の幅外');
+      }
+    },
+    {
+      name: '補助：入力確認', run: function () {
+        eq(C.needsConfirm(6.5, null, 30, 150, S) !== '', true, '体重6.5kg');
+        eq(C.needsConfirm(58, 50, 20, 300, S) !== '', true, '前回比+16%');
+        eq(C.needsConfirm(55, 50, 20, 300, S), '', '前回比+10%');
+      }
+    },
+    {
+      name: '補助：学年（4月で繰り上がる）', run: function () {
+        eq(C.grade(2026, '2027-03-31'), 1, '3月は1年');
+        eq(C.grade(2026, '2027-04-01'), 2, '4月から2年');
+      }
+    }
+  ];
+}
+
+/** GAS エディタから実行する。失敗があれば例外を投げる */
+function runCalcTests() {
+  var cases = calcTestCases_(Calc);
+  var failed = [];
+  cases.forEach(function (c) {
+    try { c.run(); } catch (e) { failed.push(c.name + ' — ' + e.message); }
+  });
+  var msg = (cases.length - failed.length) + '/' + cases.length + ' 件成功';
+  if (failed.length) throw new Error(msg + '\n' + failed.join('\n'));
+  Logger.log(msg);
+  return msg;
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { calcTestCases_: calcTestCases_ };
+}
+
+// ======================================================================
+// Code.js
+// ======================================================================
+/**
+ * Webアプリの入口（API）。画面は GitHub Pages のアプリ（web/）が持つ。
+ *
+ * リクエスト：POST、本文は JSON 文字列 {fn, args, token}
+ *   Content-Type を text/plain にして送る（ブラウザの事前確認を起こさないため）
+ * レスポンス：{ok:true, result} または {ok:false, error, code}
+ *   code が 'AUTH' のときはアプリ側でログイン画面に戻す
+ */
+var PUBLIC_FNS_ = {
+  login: function (args) { return login_(args[0], args[1], args[2]); },
+  ping: function () { return { ok: true, time: now_() }; }
+};
+
+function doPost(e) {
+  var body = {};
+  try {
+    body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+  } catch (err) {
+    return json_({ ok: false, error: 'リクエストの形式が正しくありません' });
+  }
+  return json_(handleRequest_(body));
+}
+
+function handleRequest_(body) {
+  REQUEST_MODE_ = true;
+  REQUEST_EMAIL_ = null;
+  DB_CACHE_ = {};
+  try {
+    var fn = String(body.fn || '');
+    var args = Array.isArray(body.args) ? body.args : [];
+    if (PUBLIC_FNS_[fn]) return { ok: true, result: PUBLIC_FNS_[fn](args) };
+    if (fn === 'logout') return { ok: true, result: logout_(body.token) };
+    if (!/^api_[A-Za-z]+$/.test(fn) || typeof globalFn_(fn) !== 'function') {
+      return { ok: false, error: '不明な操作です: ' + fn };
+    }
+    REQUEST_EMAIL_ = verifyToken_(body.token);
+    var result = globalFn_(fn).apply(null, args);
+    return { ok: true, result: result === undefined ? null : result };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message || err), code: err && err.code || '' };
+  } finally {
+    REQUEST_MODE_ = false;
+    REQUEST_EMAIL_ = null;
+  }
+}
+
+/** api_ で始まる公開関数だけを名前で引く */
+function globalFn_(name) {
+  var table = {
+    api_bootstrap: api_bootstrap, api_suggestHeight: api_suggestHeight, api_createSession: api_createSession,
+    api_updateSession: api_updateSession, api_getEntry: api_getEntry, api_saveRecords: api_saveRecords,
+    api_getPlayerDetail: api_getPlayerDetail, api_getReport: api_getReport, api_overrideGoal: api_overrideGoal,
+    api_saveAdjustment: api_saveAdjustment, api_savePlayer: api_savePlayer, api_saveCoach: api_saveCoach,
+    api_issueLoginCode: api_issueLoginCode, api_revokeDevices: api_revokeDevices,
+    api_saveSetting: api_saveSetting, api_saveCycles: api_saveCycles, api_saveItem: api_saveItem,
+    api_getHistory: api_getHistory
+  };
+  return table[name];
+}
+
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+/** ブラウザで URL を開いたとき（動作確認用） */
+function doGet() {
+  return json_({ ok: true, app: '明聖高校野球部 フィジカル測定 API', time: now_() });
+}
+
+// ======================================================================
+// Db.js
+// ======================================================================
+/**
+ * スプレッドシートの読み書き。1行目の見出し（列名）で列を特定するため、列の並びが変わっても動く。
+ */
+var DB_CACHE_ = {};
+var SS_ = null;
+
+function ss_() {
+  if (SS_) return SS_;
+  var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  SS_ = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
+  if (!SS_) throw new Error('スプレッドシートが設定されていません。README の初期設定で setup() を実行してください');
+  return SS_;
+}
+
+function sheet_(name) {
+  var sh = ss_().getSheetByName(name);
+  if (!sh) throw new Error('シート「' + name + '」がありません。setup() を実行してください');
+  return sh;
+}
+
+function tz_() {
+  return Session.getScriptTimeZone() || 'Asia/Tokyo';
+}
+
+function normalizeCell_(v) {
+  if (v instanceof Date) {
+    if (v.getHours() === 0 && v.getMinutes() === 0 && v.getSeconds() === 0) {
+      return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd');
+    }
+    return Utilities.formatDate(v, tz_(), 'yyyy-MM-dd HH:mm:ss');
+  }
+  return v;
+}
+
+function bool_(v) {
+  return v === true || String(v).toUpperCase() === 'TRUE';
+}
+
+function now_() {
+  return Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd HH:mm:ss');
+}
+
+function today_() {
+  return Utilities.formatDate(new Date(), tz_(), 'yyyy-MM-dd');
+}
+
+/** @return {{headers:string[], rows:Object[]}} rows の各要素は列名→値、_row に行番号 */
+function readTable_(name) {
+  if (DB_CACHE_[name]) return DB_CACHE_[name];
+  var sh = sheet_(name);
+  var values = sh.getDataRange().getValues();
+  var headers = (values[0] || []).map(function (h) { return String(h).trim(); });
+  var rows = [];
+  for (var i = 1; i < values.length; i++) {
+    var line = values[i];
+    var empty = true;
+    for (var k = 0; k < line.length; k++) { if (line[k] !== '' && line[k] !== null) { empty = false; break; } }
+    if (empty) continue;
+    var obj = { _row: i + 1 };
+    for (var j = 0; j < headers.length; j++) {
+      if (headers[j]) obj[headers[j]] = normalizeCell_(line[j]);
+    }
+    rows.push(obj);
+  }
+  DB_CACHE_[name] = { headers: headers, rows: rows };
+  return DB_CACHE_[name];
+}
+
+function rows_(name) {
+  return readTable_(name).rows;
+}
+
+function invalidate_(name) {
+  delete DB_CACHE_[name];
+}
+
+function toCellValues_(headers, obj) {
+  return headers.map(function (h) {
+    var v = obj[h];
+    return v === undefined || v === null ? '' : v;
+  });
+}
+
+function appendRows_(name, objs) {
+  if (!objs.length) return;
+  var t = readTable_(name);
+  var sh = sheet_(name);
+  var values = objs.map(function (o) { return toCellValues_(t.headers, o); });
+  sh.getRange(sh.getLastRow() + 1, 1, values.length, t.headers.length).setValues(values);
+  invalidate_(name);
+}
+
+/** 行を書き換える。changes に含まれる列だけを更新する */
+function updateRow_(name, row, changes) {
+  var t = readTable_(name);
+  var sh = sheet_(name);
+  var range = sh.getRange(row, 1, 1, t.headers.length);
+  var current = range.getValues()[0];
+  t.headers.forEach(function (h, j) {
+    if (Object.prototype.hasOwnProperty.call(changes, h)) {
+      var v = changes[h];
+      current[j] = v === undefined || v === null ? '' : v;
+    }
+  });
+  range.setValues([current]);
+  invalidate_(name);
+}
+
+function sameValue_(a, b) {
+  var na = a === null || a === undefined ? '' : a;
+  var nb = b === null || b === undefined ? '' : b;
+  if (na === nb) return true;
+  if (na !== '' && nb !== '' && !isNaN(Number(na)) && !isNaN(Number(nb))) return Number(na) === Number(nb);
+  return String(na) === String(nb);
+}
+
+/** 変更履歴に追記する。before/after は列名→値 */
+function logChanges_(sheetName, targetId, before, after, actor) {
+  var rows = [];
+  var ts = now_();
+  Object.keys(after).forEach(function (col) {
+    if (col.charAt(0) === '_' || col === '更新日時') return;
+    var b = before ? before[col] : '';
+    if (sameValue_(b, after[col])) return;
+    rows.push({
+      '日時': ts, '操作者': actor, 'シート名': sheetName, '対象ID': targetId,
+      '列名': col, '変更前': b === undefined ? '' : b, '変更後': after[col] === undefined ? '' : after[col]
+    });
+  });
+  appendRows_(SHEETS.HISTORY, rows);
+  return rows.length;
+}
+
+/** 複数コーチの同時書き込みで行が壊れないよう排他制御する */
+function withLock_(fn) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) throw new Error('他の人が保存中です。少し待ってからもう一度保存してください');
+  try {
+    // ロック取得前に読んだ内容は古い可能性があるので読み直す
+    DB_CACHE_ = {};
+    var result = fn();
+    SpreadsheetApp.flush();
+    return result;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function uuid_() {
+  return Utilities.getUuid();
+}
+
+// ======================================================================
+// Schema.js
+// ======================================================================
+/**
+ * シート設計（3章）。列名は他システムが参照するため、削除・名前変更をしない。追加は右端に行う。
+ */
+var SHEETS = {
+  PLAYERS: '選手名簿',
+  COACHES: 'コーチ',
+  ITEMS: '測定項目',
+  SESSIONS: '測定日',
+  RECORDS: '測定記録',
+  GOALS: '目標',
+  SETTINGS: '設定',
+  CYCLES: '練習サイクル',
+  ADJUST: '練習重量調整',
+  HISTORY: '変更履歴',
+  DEVICES: '端末'
+};
+
+var HEADERS = {};
+HEADERS[SHEETS.PLAYERS] = ['選手ID', '氏名', 'ふりがな', '入学年度', '在籍状況', 'ポジション', 'サブポジション',
+  '投打', '体重目標', '目標体重kg', '備考', '登録日時', '更新日時'];
+HEADERS[SHEETS.COACHES] = ['メールアドレス', '氏名', '権限', '有効', '登録コードハッシュ', '登録コード期限', 'ログイン失敗回数'];
+HEADERS[SHEETS.ITEMS] = ['項目コード', '項目名', '区分', '入力形式', '単位', '良い方向', '入力下限', '入力上限',
+  'BIG3対象', '有効', '表示順', '備考', 'グラフ最小幅'];
+HEADERS[SHEETS.SESSIONS] = ['測定日ID', '測定日', '区分', '身長測定', '練習モード', '実施条件', '作成者', '作成日時'];
+HEADERS[SHEETS.RECORDS] = ['記録ID', '測定日ID', '選手ID', '項目コード', '値', '重量kg', '回数', '値種別',
+  '推定1RMkg', '計算式', 'フォーム条件', '補助具', '未実施理由', '備考', '入力者', '入力日時', '更新日時'];
+HEADERS[SHEETS.GOALS] = ['目標ID', '選手ID', '項目コード', '基準測定日ID', '基準推定MAXkg', '自動提案目標kg',
+  '上書き目標kg', '採用目標kg', '判定', '上書き理由', '上書き者', '自動判定', '増加幅kg', '更新日時'];
+HEADERS[SHEETS.SETTINGS] = ['設定キー', '値', '説明'];
+HEADERS[SHEETS.CYCLES] = ['モード', '回目', '割合', '回数', 'セット数'];
+HEADERS[SHEETS.ADJUST] = ['測定日ID', '選手ID', '項目コード', '回目', '重量kg', '回数', 'セット数', '理由',
+  '入力者', '更新日時'];
+HEADERS[SHEETS.DEVICES] = ['トークンハッシュ', 'メールアドレス', '端末名', '発行日時', '最終利用日時', '有効'];
+HEADERS[SHEETS.HISTORY] = ['日時', '操作者', 'シート名', '対象ID', '列名', '変更前', '変更後'];
+
+var CHOICES = {
+  status: ['在籍', '引退', '退部', '卒業'],
+  position: ['投手', '捕手', '内野手', '外野手'],
+  batting: ['右投右打', '右投左打', '右投両打', '左投左打', '左投右打', '左投両打'],
+  weightGoal: ['増量', '維持', '減量'],
+  role: ['管理者', '入力者'],
+  sessionType: ['定期', '冬季前', '冬季後', 'その他'],
+  mode: ['冬季', 'シーズン'],
+  reason: ['欠席', '怪我・痛み', '体調不良', 'その他'],
+  valueType: ['推定', '実測'],
+  category: ['体格', '筋力', '運動能力', '野球'],
+  inputType: ['単一値', '重量×回数'],
+  better: ['大きい方が良い', '小さい方が良い', '個人目標による']
+};
+
+var INITIAL_ITEMS = [
+  // 項目コード, 項目名, 区分, 入力形式, 単位, 良い方向, 下限, 上限, BIG3, 有効, 表示順, 備考, グラフ最小幅
+  ['weight', '体重', '体格', '単一値', 'kg', '個人目標による', 30, 150, false, true, 10, '', 10],
+  ['height', '身長', '体格', '単一値', 'cm', '大きい方が良い', 140, 210, false, true, 20, '', 10],
+  ['bench', 'ベンチプレス', '筋力', '重量×回数', 'kg', '大きい方が良い', 20, 300, true, true, 30, '', 50],
+  ['squat', 'スクワット', '筋力', '重量×回数', 'kg', '大きい方が良い', 20, 300, true, true, 40, '', 50],
+  ['deadlift', 'デッドリフト', '筋力', '重量×回数', 'kg', '大きい方が良い', 20, 300, true, true, 50, '', 50]
+];
+
+var INITIAL_SETTINGS = [
+  ['formula', 'Epley', '推定1RMの式（Epley / Brzycki）。切り替えは年度の区切りでのみ行う'],
+  ['max_reps_for_estimate', 10, '推定に使う回数の上限'],
+  ['increment_bench', 2.5, 'ベンチ目標の増加幅 kg'],
+  ['increment_squat', 5, 'スクワット目標の増加幅 kg'],
+  ['increment_deadlift', 5, 'デッドリフト目標の増加幅 kg'],
+  ['increment_cap_rate', 0.05, '増加幅の上限（推定MAXに対する割合）'],
+  ['plate_step', 2.5, '丸め単位 kg'],
+  ['bar_weight', 20, 'バーの重さ kg'],
+  ['measure_interval_days', 14, '測定間隔の目安'],
+  ['height_interval_days', 28, '身長測定の間隔の目安'],
+  ['training_mode', '冬季', '新しい測定日の練習モードの初期値'],
+  ['goal_hold_mode', 'current_floor', '据え置きの目標。current_floor=今回推定MAXを切り捨て / carry_previous_goal=前回の採用目標を引き継ぐ'],
+  ['maintain_band_rate', 0.02, '体重「維持」と表示する前回比の幅（割合）'],
+  ['change_warn_rate', 0.15, '前回比でこの割合以上変化したら入力確認を出す']
+];
+
+var INITIAL_CYCLES = [
+  ['冬季', 1, 0.65, 10, 3],
+  ['冬季', 2, 0.65, 10, 3],
+  ['冬季', 3, 0.70, 8, 4],
+  ['冬季', 4, 0.75, 8, 4],
+  ['シーズン', 1, 0.65, 10, 3],
+  ['シーズン', 2, 0.725, 8, 4]
+];
+
+// ======================================================================
+// Setup.js
+// ======================================================================
+/**
+ * 初期設定。GAS エディタから setup() を1回実行する。何度実行しても既存データは消さない。
+ *  - スプレッドシートがなければ新規作成し、スクリプトプロパティ SPREADSHEET_ID に保存
+ *  - 足りないシート・列を作る（列は右端に追加）
+ *  - 測定項目5件・設定の初期値・練習サイクルを、未登録のものだけ入れる
+ *  - 実行したアカウントを管理者としてコーチに登録
+ */
+function setup() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('SPREADSHEET_ID');
+  var ss = null;
+  if (id) {
+    ss = SpreadsheetApp.openById(id);
+  } else {
+    ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) ss = SpreadsheetApp.create('明聖高校野球部 フィジカル測定');
+    props.setProperty('SPREADSHEET_ID', ss.getId());
+  }
+  SS_ = ss;
+  DB_CACHE_ = {};
+  ss.setSpreadsheetTimeZone('Asia/Tokyo');
+
+  Object.keys(HEADERS).forEach(function (name) { ensureSheet_(ss, name, HEADERS[name]); });
+
+  seedRows_(SHEETS.ITEMS, '項目コード', INITIAL_ITEMS.map(function (r) {
+    return objectFrom_(HEADERS[SHEETS.ITEMS], r);
+  }));
+  seedRows_(SHEETS.SETTINGS, '設定キー', INITIAL_SETTINGS.map(function (r) {
+    return objectFrom_(HEADERS[SHEETS.SETTINGS], r);
+  }));
+  if (!rows_(SHEETS.CYCLES).length) {
+    appendRows_(SHEETS.CYCLES, INITIAL_CYCLES.map(function (r) {
+      return objectFrom_(HEADERS[SHEETS.CYCLES], r);
+    }));
+  }
+
+  var email = currentEmail_();
+  var adminLogin = null;
+  if (email && !rows_(SHEETS.COACHES).some(function (c) {
+    return String(c['メールアドレス']).toLowerCase() === email;
+  })) {
+    appendRows_(SHEETS.COACHES, [{ 'メールアドレス': email, '氏名': '管理者', '権限': '管理者', '有効': true }]);
+    adminLogin = issueLoginCode_(email, 'setup');
+  }
+
+  // 初期シート「シート1」が空なら消す
+  var first = ss.getSheetByName('シート1') || ss.getSheetByName('Sheet1');
+  if (first && ss.getSheets().length > 1 && first.getLastRow() === 0) ss.deleteSheet(first);
+
+  var msg = 'セットアップ完了: ' + ss.getUrl();
+  if (adminLogin) {
+    msg += '\n管理者のアプリ登録コード: ' + adminLogin.code + '（メールアドレス ' + adminLogin.email +
+      '、' + adminLogin.expires + ' まで有効）';
+  }
+  Logger.log(msg);
+  return msg;
+}
+
+function objectFrom_(headers, values) {
+  var o = {};
+  headers.forEach(function (h, i) { if (i < values.length) o[h] = values[i]; });
+  return o;
+}
+
+function ensureSheet_(ss, name, headers) {
+  var sh = ss.getSheetByName(name);
+  if (!sh) sh = ss.insertSheet(name);
+  var lastCol = sh.getLastColumn();
+  var existing = lastCol ? sh.getRange(1, 1, 1, lastCol).getValues()[0].map(String) : [];
+  var missing = headers.filter(function (h) { return existing.indexOf(h) < 0; });
+  if (missing.length) {
+    sh.getRange(1, existing.length + 1, 1, missing.length).setValues([missing]);
+  }
+  sh.setFrozenRows(1);
+  sh.getRange(1, 1, 1, existing.length + missing.length).setFontWeight('bold');
+  // ID列は文字列として扱う（先頭ゼロや日付への自動変換を防ぐ）
+  ['選手ID', '測定日ID', '記録ID', '目標ID', '基準測定日ID', '対象ID'].forEach(function (col) {
+    var idx = existing.concat(missing).indexOf(col);
+    if (idx >= 0) sh.getRange(2, idx + 1, Math.max(sh.getMaxRows() - 1, 1), 1).setNumberFormat('@');
+  });
+  invalidate_(name);
+}
+
+function seedRows_(name, keyCol, objs) {
+  var keys = rows_(name).map(function (r) { return String(r[keyCol]); });
+  var add = objs.filter(function (o) { return keys.indexOf(String(o[keyCol])) < 0; });
+  appendRows_(name, add);
+}
+
+/**
+ * 試験用のデモデータ（選手15人）を入れる。本番では実行しない。
+ */
+function seedDemoPlayers() {
+  setupIfNeeded_();
+  var names = [
+    ['明聖 太郎', 'めいせい たろう', 2026, '投手'], ['青木 蓮', 'あおき れん', 2026, '捕手'],
+    ['石田 湊', 'いしだ みなと', 2026, '内野手'], ['上野 陽翔', 'うえの はると', 2026, '内野手'],
+    ['大西 樹', 'おおにし いつき', 2026, '外野手'], ['加藤 悠真', 'かとう ゆうま', 2026, '外野手'],
+    ['北村 颯', 'きたむら はやて', 2026, '投手'], ['小林 大翔', 'こばやし ひろと', 2025, '投手'],
+    ['斉藤 朝陽', 'さいとう あさひ', 2025, '捕手'], ['佐野 結翔', 'さの ゆいと', 2025, '内野手'],
+    ['田中 海斗', 'たなか かいと', 2025, '内野手'], ['中村 奏太', 'なかむら そうた', 2025, '内野手'],
+    ['野口 律', 'のぐち りつ', 2025, '外野手'], ['藤井 蒼', 'ふじい あお', 2025, '外野手'],
+    ['山本 晴', 'やまもと はる', 2025, '外野手']
+  ];
+  var goals = ['増量', '維持', '減量'];
+  names.forEach(function (n, i) {
+    savePlayerInternal_({
+      '氏名': n[0], 'ふりがな': n[1], '入学年度': n[2], '在籍状況': '在籍', 'ポジション': n[3],
+      '投打': '右投右打', '体重目標': goals[i % 3]
+    }, 'setup');
+  });
+}
+
+/**
+ * 管理者の登録コードを発行し直す（アプリにログインできなくなったとき、GAS エディタから実行）
+ */
+function issueMyLoginCode() {
+  var r = issueLoginCode_(currentEmail_(), 'エディタ');
+  var msg = '登録コード: ' + r.code + '（' + r.email + '、' + r.expires + ' まで有効）';
+  Logger.log(msg);
+  return msg;
+}
+
+function setupIfNeeded_() {
+  if (!PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID')) setup();
+}

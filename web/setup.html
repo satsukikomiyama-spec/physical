@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>スマホで初期設定（Google 側）</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif; color: #1d2433; background: #f6f7f9; line-height: 1.7; font-size: 16px; }
+  header { background: #1f4e9c; color: #fff; padding: 18px 16px; }
+  header h1 { margin: 0; font-size: 20px; }
+  header p { margin: 4px 0 0; font-size: 14px; opacity: .9; }
+  main { max-width: 640px; margin: 0 auto; padding: 14px 14px 60px; }
+  .step { background: #fff; border: 1px solid #dfe3ea; border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
+  .step h2 { margin: 0 0 6px; font-size: 17px; display: flex; gap: 8px; align-items: center; }
+  .step h2 .n { flex: none; width: 28px; height: 28px; border-radius: 50%; background: #1f4e9c; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 14px; }
+  ol { margin: 0; padding-left: 1.3em; }
+  li { margin: 6px 0; }
+  .btn { display: inline-block; border: 1px solid #9aa6bb; border-radius: 6px; padding: 0 6px; font-weight: 700; background: #f3f5f9; white-space: nowrap; font-size: .95em; }
+  .big { display: block; width: 100%; min-height: 56px; border: 0; border-radius: 10px; background: #1f4e9c; color: #fff; font-size: 18px; font-weight: 700; margin: 8px 0; }
+  .big:disabled { opacity: .5; }
+  .sub { display: block; width: 100%; min-height: 44px; border: 1px solid #1f4e9c; border-radius: 10px; background: #fff; color: #1f4e9c; font-size: 15px; font-weight: 700; margin: 6px 0; }
+  .ok { background: #e3f3e8; color: #1e6b3a; border-radius: 8px; padding: 8px 10px; font-weight: 700; display: none; }
+  .note { background: #eef3fc; border-radius: 8px; padding: 8px 10px; font-size: 14px; margin: 8px 0; }
+  .warn { background: #fff6db; border-radius: 8px; padding: 8px 10px; font-size: 14px; margin: 8px 0; }
+  textarea { width: 100%; height: 160px; font-family: ui-monospace, Menlo, monospace; font-size: 11px; display: none; }
+  code { font-family: ui-monospace, Menlo, monospace; background: #f0f2f6; border-radius: 4px; padding: 1px 4px; word-break: break-all; }
+  pre { background: #1d2433; color: #e8ecf3; border-radius: 8px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; }
+  a { color: #1f4e9c; }
+</style>
+</head>
+<body>
+<header>
+  <h1>スマホで初期設定（Google 側）</h1>
+  <p>部の Google アカウントで行います。15分ほどです。</p>
+</header>
+<main>
+
+<div class="warn">このページは<b>2つのタブ</b>を行き来しながら使います。このページを開いたままにして、Google の画面は新しいタブで開いてください。</div>
+
+<div class="step">
+  <h2><span class="n">1</span>コードをコピーする</h2>
+  <button class="big" id="copy" disabled>読み込み中…</button>
+  <div class="ok" id="copied">コピーしました。次の手順へ進んでください。</div>
+  <div class="note" id="fallbackNote" style="display:none">コピーボタンが使えない場合：下の枠を長押し →「すべてを選択」→「コピー」。</div>
+  <textarea id="code" readonly></textarea>
+  <button class="sub" id="show">コピーできないとき（コードを表示）</button>
+</div>
+
+<div class="step">
+  <h2><span class="n">2</span>Google の画面を PC 表示で開く</h2>
+  <ol>
+    <li>新しいタブで <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener"><b>script.google.com（新しいプロジェクト）</b></a> を開きます。部のアカウントでログインします。</li>
+    <li>画面を <b>PC 表示</b> にします。<br>
+      iPhone（Safari）：アドレス欄の左の <span class="btn">ぁあ</span>（または <span class="btn">⋯</span>）→ <span class="btn">デスクトップ用Webサイトを表示</span><br>
+      Android（Chrome）：右上の <span class="btn">︙</span> → <span class="btn">PC版サイト</span> にチェック</li>
+    <li>スマホを<b>横向き</b>にすると操作しやすくなります。指2本で拡大・縮小できます。</li>
+  </ol>
+  <div class="note">新しいプロジェクトが開かず一覧が出たら、左上の <span class="btn">＋ 新しいプロジェクト</span> を押します。</div>
+</div>
+
+<div class="step">
+  <h2><span class="n">3</span>貼り付けて保存する</h2>
+  <ol>
+    <li>真ん中に <code>function myFunction() { … }</code> と書かれています。その文字をタップしてから、<b>全部消します</b>。<br>
+      やり方：文字を長押し → <span class="btn">すべてを選択</span> → キーボードの削除キー。</li>
+    <li>空になった場所を長押し → <span class="btn">ペースト</span>（貼り付け）。一番上に「明聖高校野球部 フィジカル測定システム」と出れば成功です。</li>
+    <li>上のほうの <span class="btn">💾</span>（保存のアイコン）を押します。</li>
+    <li>（できれば）左上の <span class="btn">無題のプロジェクト</span> を押して、名前を <code>フィジカル測定</code> に変えます。</li>
+  </ol>
+  <div class="warn">貼り付けの途中で画面が固まったように見えても、10秒ほど待ってください（2000行あります）。</div>
+</div>
+
+<div class="step">
+  <h2><span class="n">4</span>setup を実行する</h2>
+  <ol>
+    <li>上の <span class="btn">▷ 実行</span> の右にある関数名の欄（<code>api_bootstrap</code> などが出ています）を押して、一覧から <b><code>setup</code></b> を選びます。</li>
+    <li><span class="btn">▷ 実行</span> を押します。</li>
+    <li>「承認が必要です」→ <span class="btn">権限を確認</span> → 部のアカウントを選びます。</li>
+    <li>「<b>このアプリは Google で確認されていません</b>」と出たら、左下の <span class="btn">詳細</span> → <span class="btn">フィジカル測定（安全ではないページ）に移動</span> → <span class="btn">許可</span>（または <span class="btn">続行</span>）。<br>
+      <span style="font-size:14px;color:#5f6878">自分で貼ったコードでは必ず出る画面です。</span></li>
+    <li>下の「実行ログ」に「実行完了」と出るまで待ちます。ログの中の<b>登録コード</b>（例 <code>ABCD-EFGH</code>）を<b>スクリーンショット</b>しておきます。
+      <pre>管理者のアプリ登録コード: ABCD-EFGH（メールアドレス ○○@gmail.com、… まで有効）</pre></li>
+  </ol>
+</div>
+
+<div class="step">
+  <h2><span class="n">5</span>デプロイして URL をチャットに送る</h2>
+  <ol>
+    <li>右上の青い <span class="btn">デプロイ</span> → <span class="btn">新しいデプロイ</span>。</li>
+    <li>「種類の選択」の歯車 <span class="btn">⚙</span> → <span class="btn">ウェブアプリ</span>。</li>
+    <li>「次のユーザーとして実行」を <b>自分</b>、「アクセスできるユーザー」を <b>全員</b> にして <span class="btn">デプロイ</span>。<br>
+      <span style="font-size:14px;color:#5f6878">「全員」にしても、ログインした端末しかデータは見られません。</span></li>
+    <li>「ウェブアプリ」の欄の URL（<code>https://script.google.com/macros/s/……/exec</code>）の <span class="btn">コピー</span> を押します。</li>
+    <li><b>その URL を Claude とのチャットに貼り付けて送ってください。</b>アプリへの書き込みは Claude が行います。</li>
+  </ol>
+  <div class="note">登録コードはチャットに送らなくて大丈夫です。アプリにログインするときに自分で使います。</div>
+</div>
+
+</main>
+<script>
+(function () {
+  var copyBtn = document.getElementById('copy');
+  var area = document.getElementById('code');
+  var text = '';
+  fetch('gas-code.txt', { cache: 'no-store' }).then(function (r) {
+    if (!r.ok) throw new Error(r.status);
+    return r.text();
+  }).then(function (t) {
+    text = t;
+    area.value = t;
+    copyBtn.disabled = false;
+    copyBtn.textContent = 'コードをコピー（' + t.split('\n').length + '行）';
+  }).catch(function () {
+    copyBtn.textContent = '読み込めませんでした（再読み込みしてください）';
+  });
+  function fallback() {
+    area.style.display = 'block';
+    document.getElementById('fallbackNote').style.display = 'block';
+    area.focus();
+    area.setSelectionRange(0, area.value.length);
+  }
+  copyBtn.addEventListener('click', function () {
+    if (!text) return;
+    var done = function () {
+      document.getElementById('copied').style.display = 'block';
+      copyBtn.textContent = 'コピーしました ✓（もう一度押すと再コピー）';
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done).catch(function () {
+        area.style.display = 'block';
+        area.select();
+        try { if (document.execCommand('copy')) { done(); return; } } catch (e) {}
+        fallback();
+      });
+    } else {
+      area.style.display = 'block';
+      area.select();
+      try { if (document.execCommand('copy')) { done(); return; } } catch (e) {}
+      fallback();
+    }
+  });
+  document.getElementById('show').addEventListener('click', fallback);
+})();
+</script>
+</body>
+</html>

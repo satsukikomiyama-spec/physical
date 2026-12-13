@@ -1,0 +1,15 @@
+{
+  "name": "meisei-physical",
+  "version": "0.1.0",
+  "private": true,
+  "description": "明聖高校野球部 フィジカル測定システム（アプリ：GitHub Pages／データ：GAS＋スプレッドシート）",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "node dev/server.js",
+    "sync": "node dev/bundle.js",
+    "push": "clasp push"
+  },
+  "devDependencies": {
+    "@google/clasp": "^2.4.2"
+  }
+}
