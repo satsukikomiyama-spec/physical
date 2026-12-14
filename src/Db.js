@@ -4,9 +4,16 @@
 var DB_CACHE_ = {};
 var SS_ = null;
 
+/** SPREADSHEET_ID には ID のほか、スプレッドシートのリンク（URL）をそのまま入れてもよい */
+function spreadsheetIdFrom_(value) {
+  var v = String(value || '').trim();
+  var m = v.match(/\/d\/([A-Za-z0-9_-]{10,})/);
+  return m ? m[1] : v;
+}
+
 function ss_() {
   if (SS_) return SS_;
-  var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  var id = spreadsheetIdFrom_(PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'));
   SS_ = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!SS_) throw new Error('スプレッドシートが設定されていません。README の初期設定で setup() を実行してください');
   return SS_;

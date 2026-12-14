@@ -222,3 +222,19 @@ test('入力専用の端末では、14日より前の測定日は開けず一覧
   assert.equal(oldSave.code, 'INPUT_ONLY');
   assert.equal(g.post({ fn: 'api_getEntry', args: ['S' + recent.replace(/-/g, '')], token: t }).ok, true);
 });
+
+test('別のプロジェクトから、スプレッドシートのリンクを SPREADSHEET_ID に入れてつなぎ直せる（記録も端末もそのまま）', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  withRecords(g, admin);
+  const id = g.state.props.SPREADSHEET_ID;
+  // 新しいプロジェクト：プロパティにリンクを入れて setup
+  g.state.props.SPREADSHEET_ID = 'https://docs.google.com/spreadsheets/d/' + id + '/edit?usp=sharing';
+  const msg = g.call('setup');
+  assert.doesNotMatch(msg, /登録コード/);
+  assert.equal(g.state.props.SPREADSHEET_ID, id);
+  const boot = g.post({ fn: 'api_bootstrap', token: admin });
+  assert.equal(boot.ok, true);
+  assert.equal(boot.result.players.length, 1);
+  assert.equal(g.sheetRows('測定記録').length, 2);
+});

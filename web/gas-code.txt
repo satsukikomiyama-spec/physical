@@ -1807,9 +1807,16 @@ function doGet() {
 var DB_CACHE_ = {};
 var SS_ = null;
 
+/** SPREADSHEET_ID には ID のほか、スプレッドシートのリンク（URL）をそのまま入れてもよい */
+function spreadsheetIdFrom_(value) {
+  var v = String(value || '').trim();
+  var m = v.match(/\/d\/([A-Za-z0-9_-]{10,})/);
+  return m ? m[1] : v;
+}
+
 function ss_() {
   if (SS_) return SS_;
-  var id = PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID');
+  var id = spreadsheetIdFrom_(PropertiesService.getScriptProperties().getProperty('SPREADSHEET_ID'));
   SS_ = id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActiveSpreadsheet();
   if (!SS_) throw new Error('スプレッドシートが設定されていません。README の初期設定で setup() を実行してください');
   return SS_;
@@ -2068,10 +2075,11 @@ var INITIAL_CYCLES = [
  */
 function setup() {
   var props = PropertiesService.getScriptProperties();
-  var id = props.getProperty('SPREADSHEET_ID');
+  var id = spreadsheetIdFrom_(props.getProperty('SPREADSHEET_ID'));
   var ss = null;
   if (id) {
     ss = SpreadsheetApp.openById(id);
+    props.setProperty('SPREADSHEET_ID', id);
   } else {
     ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) ss = SpreadsheetApp.create('明聖高校野球部 フィジカル測定');

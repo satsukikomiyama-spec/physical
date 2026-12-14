@@ -7,10 +7,11 @@
  */
 function setup() {
   var props = PropertiesService.getScriptProperties();
-  var id = props.getProperty('SPREADSHEET_ID');
+  var id = spreadsheetIdFrom_(props.getProperty('SPREADSHEET_ID'));
   var ss = null;
   if (id) {
     ss = SpreadsheetApp.openById(id);
+    props.setProperty('SPREADSHEET_ID', id);
   } else {
     ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) ss = SpreadsheetApp.create('明聖高校野球部 フィジカル測定');
