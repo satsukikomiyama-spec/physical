@@ -3,7 +3,7 @@
  * 画面のファイルだけを端末に保存する（測定データは app.js が別に保存する）。
  * 方式：保存済みのファイルですぐ表示し、裏で最新版を取り直す。次に開いたとき新しい版になる。
  */
-var VERSION = 'v4';
+var VERSION = 'v5';
 var CACHE = 'physical-' + VERSION;
 var FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'calc.js', 'config.js', 'lib/chart.umd.js',
@@ -26,9 +26,12 @@ self.addEventListener('fetch', function (event) {
   if (req.method !== 'GET') return;
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // API（script.google.com）は扱わない
-  var key = req.mode === 'navigate' ? 'index.html' : req;
+  // アプリの画面（/ と index.html）だけを保存した index.html で開く。setup.html など他のページはそのまま
+  var appPage = req.mode === 'navigate' && /\/(index\.html)?$/.test(url.pathname);
+  if (req.mode === 'navigate' && !appPage) return;
+  var key = appPage ? 'index.html' : req;
   event.respondWith(caches.open(CACHE).then(function (cache) {
-    return cache.match(key, { ignoreSearch: req.mode === 'navigate' }).then(function (hit) {
+    return cache.match(key, { ignoreSearch: appPage }).then(function (hit) {
       var fresh = fetch(req).then(function (res) {
         if (res && res.ok) cache.put(key, res.clone());
         return res;
