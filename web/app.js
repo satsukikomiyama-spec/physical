@@ -1257,6 +1257,7 @@
         return esc(y) + '年度入学（在籍' + years[y] + '人）：今年度 ' + (fy - Number(y) + 1) + '年 → ' + (fy + 1) + '年度 ' + (fy - Number(y) + 2) + '年';
       }).join('<br>') + '</div>';
     html += '<div class="grid2"><button class="btn primary" id="addp">＋ 選手を追加</button><button class="btn" id="bulkp">まとめて追加</button></div>';
+    html += '<button class="btn block" id="importr" style="margin-top:8px">過去のBIG3記録を取り込む</button>';
     html += '<div class="tiny muted" style="margin:6px 0">選手は削除できません。退部・引退・卒業は在籍状況を変更してください（過去の記録は残ります）。</div><div class="list">';
     B.players.forEach(function (p) {
       html += '<a class="item" href="javascript:void(0)" data-pid="' + esc(p.id) + '"><span><b>' + esc(p.name) + '</b> <span class="small muted">' + esc([p.id, gradeLabel(p.grade), p.position, p.status].filter(Boolean).join('・')) + '</span></span><span>編集</span></a>';
@@ -1265,6 +1266,7 @@
     body.innerHTML = html;
     document.getElementById('addp').addEventListener('click', function () { playerForm(null); });
     document.getElementById('bulkp').addEventListener('click', bulkPlayerForm);
+    document.getElementById('importr').addEventListener('click', importRecordsForm);
     body.querySelectorAll('[data-pid]').forEach(function (a) {
       a.addEventListener('click', function () { playerForm(playerById(a.getAttribute('data-pid'))); });
     });
@@ -1371,6 +1373,101 @@
         }).catch(function (e) {
           toast(done + '人まで登録しました。' + errText(e), 'err');
           reloadBoot().then(function () { close(); routes.admin('players'); });
+        });
+      });
+    });
+  }
+
+  // 「2025-11-20 岩崎 ベンチ50 スクワット90 デッド110」のような行を読み取る（重量はすべて実測の1RM）
+  var IMPORT_ITEMS = [['bench', /^ベンチ(?:プレス)?/], ['squat', /^スクワット/], ['deadlift', /^デッド(?:リフト)?/]];
+  function findPlayerByName(name) {
+    var key = String(name).replace(/[\s　]/g, '');
+    var exact = B.players.filter(function (p) { return String(p.name).replace(/[\s　]/g, '') === key; });
+    if (exact.length === 1) return exact[0];
+    var pre = B.players.filter(function (p) { return String(p.name).replace(/[\s　]/g, '').indexOf(key) === 0; });
+    return pre.length === 1 ? pre[0] : null;
+  }
+  function parseRecordLines(text) {
+    return String(text || '').split(/\r?\n/).map(function (line) {
+      var raw = line.trim();
+      if (!raw) return null;
+      var t = raw.replace(/[０-９．，]/g, function (c) { return c === '．' || c === '，' ? '.' : String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+        .replace(/(\d),(\d)/g, '$1.$2');
+      var m = t.match(/^(\d{4})[-\/年](\d{1,2})[-\/月](\d{1,2})日?[\s　]+(\S+)[\s　]+(.+)$/);
+      if (!m) return { raw: raw, error: '「日付 名字 種目と重量」の形になっていません' };
+      var date = m[1] + '-' + ('0' + m[2]).slice(-2) + '-' + ('0' + m[3]).slice(-2);
+      var player = findPlayerByName(m[4]);
+      if (!player) return { raw: raw, error: '選手「' + m[4] + '」が見つかりません' };
+      var vals = {}, bad = '';
+      m[5].split(/[\s　]+/).forEach(function (tok) {
+        if (!tok) return;
+        var hit = IMPORT_ITEMS.filter(function (x) { return x[1].test(tok); })[0];
+        var w = hit ? Number(tok.replace(hit[1], '').replace(/kg$/i, '')) : NaN;
+        if (!hit || !(w > 0)) bad = tok; else vals[hit[0]] = w;
+      });
+      if (bad) return { raw: raw, error: '「' + bad + '」が読み取れません（例：ベンチ50）' };
+      if (!Object.keys(vals).length) return { raw: raw, error: '記録がありません' };
+      if (date > B.today) return { raw: raw, error: '未来の日付です' };
+      return { raw: raw, date: date, player: player, vals: vals };
+    }).filter(Boolean);
+  }
+
+  function importRecordsForm() {
+    modal('<h2 style="margin-top:0">過去のBIG3記録を取り込む</h2>' +
+      '<div class="small">1行に「日付 名字 種目と重量」を書いて貼り付けてください。重量は<b>実測の1RM</b>として登録します。測定日はなければ自動で作ります。同じ日・同じ選手の記録がすでにあれば上書きします。</div>' +
+      '<textarea id="it" rows="10" style="width:100%;margin-top:8px" placeholder="2025-11-20 岩崎 ベンチ50 スクワット90 デッド110"></textarea>' +
+      '<div id="iprev" class="small" style="margin-top:8px"></div>' +
+      '<div class="grid2" style="margin-top:10px"><button class="btn" id="ic">閉じる</button><button class="btn primary" id="isv" disabled>取り込む</button></div>',
+    function (m, close) {
+      var list = [];
+      var ta = m.querySelector('#it'), prev = m.querySelector('#iprev'), sv = m.querySelector('#isv');
+      function upd() {
+        list = parseRecordLines(ta.value);
+        var ok = list.filter(function (r) { return !r.error; });
+        var n = 0; ok.forEach(function (r) { n += Object.keys(r.vals).length; });
+        var dates = {}; ok.forEach(function (r) { dates[r.date] = 1; });
+        prev.innerHTML = list.length ? '<b>' + Object.keys(dates).length + '日分・' + n + '件を取り込みます</b>' + (ok.length < list.length ? '（' + (list.length - ok.length) + '行は取り込みません）' : '') +
+          '<table class="admin" style="margin-top:6px"><tbody>' + list.map(function (r) {
+            return r.error ? '<tr><td colspan="3" style="color:#b42318">✕ ' + esc(r.raw) + '<br><span class="tiny">' + esc(r.error) + '</span></td></tr>'
+              : '<tr><td class="tiny">' + esc(r.date) + '</td><td>' + esc(r.player.name) + '</td><td class="tiny">' +
+                IMPORT_ITEMS.filter(function (x) { return r.vals[x[0]] !== undefined; }).map(function (x) {
+                  return ({ bench: 'ベ', squat: 'ス', deadlift: 'デ' })[x[0]] + r.vals[x[0]];
+                }).join(' ') + '</td></tr>';
+          }).join('') + '</tbody></table>' : '';
+        sv.disabled = !ok.length;
+      }
+      ta.addEventListener('input', upd);
+      m.querySelector('#ic').addEventListener('click', close);
+      sv.addEventListener('click', function () {
+        var byDate = {};
+        list.filter(function (r) { return !r.error; }).forEach(function (r) { (byDate[r.date] = byDate[r.date] || []).push(r); });
+        var dates = Object.keys(byDate).sort();
+        sv.disabled = true; ta.disabled = true;
+        var done = 0, count = 0;
+        var chain = Promise.resolve();
+        dates.forEach(function (d) {
+          chain = chain.then(function () {
+            sv.textContent = '取り込み中… ' + done + '/' + dates.length + '日';
+            var sid = 'S' + d.replace(/-/g, '');
+            var has = B.sessions.some(function (s) { return s.id === sid; });
+            var mo = Number(d.slice(5, 7));
+            return has ? null : api('api_createSession', { date: d, type: 'その他', mode: (mo >= 11 || mo <= 3) ? '冬季' : 'シーズン', height: false, conditions: '過去の記録表から取り込み' });
+          }).then(function () {
+            var entries = [];
+            byDate[d].forEach(function (r) {
+              Object.keys(r.vals).forEach(function (code) {
+                entries.push({ playerId: r.player.id, itemCode: code, weight: String(r.vals[code]), reps: '1', valueType: '実測' });
+              });
+            });
+            count += entries.length;
+            return api('api_saveRecords', 'S' + d.replace(/-/g, ''), entries);
+          }).then(function () { done++; });
+        });
+        chain.then(function () { return reloadBoot(); }).then(function () {
+          close(); toast(done + '日分・' + count + '件を取り込みました');
+        }).catch(function (e) {
+          toast(done + '日分まで取り込みました。' + errText(e), 'err');
+          reloadBoot().then(close);
         });
       });
     });
