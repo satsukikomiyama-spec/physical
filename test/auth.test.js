@@ -36,8 +36,9 @@ test('setup で管理者の登録コードが発行され、ログインでき�
 test('新しいコーチを登録すると登録コードが返り、入力者としてログインできる', () => {
   const g = world();
   const admin = g.loginAs('admin@example.com');
-  const r = g.post({ fn: 'api_saveCoach', args: [{ email: 'coach@example.com', name: '佐藤', role: '入力者' }], token: admin });
+  const r = g.post({ fn: 'api_saveCoach', args: [{ email: 'coach@example.com', name: '佐藤', role: '入力者', codeKind: '閲覧可' }], token: admin });
   assert.equal(r.ok, true);
+  assert.equal(r.result.login.kind, '閲覧可');
   assert.match(r.result.login.code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
   const login = g.post({ fn: 'login', args: ['coach@example.com', r.result.login.code, 'Android'] });
   assert.equal(login.ok, true);
@@ -124,4 +125,100 @@ test('スマホ設定ページ用の web/gas-code.txt は src/ をまとめた�
   const { buildBundle } = require('../dev/bundle.js');
   const b = fs.readFileSync(path.join(__dirname, '..', 'web', 'gas-code.txt'), 'utf8');
   assert.equal(b, buildBundle());
+});
+
+function withRecords(g, admin) {
+  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '岩崎', '入学年度': 2025, '備考': '右肩に注意' }], token: admin });
+  const pid = g.post({ fn: 'api_bootstrap', token: admin }).result.players[0].id;
+  for (const [date, w] of [['2026-10-30', '100'], ['2026-11-30', '105']]) {
+    const s = g.post({ fn: 'api_createSession', args: [{ date, height: false }], token: admin }).result;
+    const r = g.post({ fn: 'api_saveRecords', args: [s.id, [{ playerId: pid, itemCode: 'squat', weight: w, reps: '1', valueType: '実測' }]], token: admin });
+    assert.equal(r.ok, true, r.error);
+  }
+  return pid;
+}
+
+test('入力専用の端末（個人のスマホ）は入力だけでき、一覧・グラフ・過去の記録は受け取れない', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  const pid = withRecords(g, admin);
+  // 新しいコーチの登録コードは、指定しなければ入力専用
+  const coach = g.post({ fn: 'api_saveCoach', args: [{ email: 'c@example.com', name: 'C', role: '入力者' }], token: admin }).result.login;
+  assert.equal(coach.kind, '入力専用');
+  const login = g.post({ fn: 'login', args: ['c@example.com', coach.code, 'iPhone'] });
+  assert.equal(login.result.inputOnly, true);
+  const t = login.result.token;
+  assert.equal(g.sheetRows('端末').filter((d) => d['メールアドレス'] === 'c@example.com')[0]['種別'], '入力専用');
+
+  const boot = g.post({ fn: 'api_bootstrap', token: t }).result;
+  assert.equal(boot.user.inputOnly, true);
+  assert.equal(boot.players[0].name, '岩崎');
+  assert.equal(boot.players[0].note, undefined);
+  assert.deepEqual(boot.cycles, []);
+  const entry = g.post({ fn: 'api_getEntry', args: ['S20261130'], token: t }).result;
+  assert.equal(entry.entries[pid + '|squat'].prev, null);
+  assert.equal(entry.entries[pid + '|squat'].records.length, 1);
+  assert.equal(entry.players[0].note, undefined);
+  // 前の測定日（この日に記録がない人の前回値）も渡らない
+  const s3 = g.post({ fn: 'api_createSession', args: [{ date: '2026-12-01', height: false }], token: t });
+  assert.equal(s3.ok, true);
+  const e3 = g.post({ fn: 'api_getEntry', args: ['S20261201'], token: t }).result;
+  assert.equal(e3.entries[pid + '|squat'], undefined);
+  const saved = g.post({ fn: 'api_saveRecords', args: ['S20261201', [{ playerId: pid, itemCode: 'squat', weight: '110', reps: '1', valueType: '実測' }]], token: t });
+  assert.equal(saved.ok, true, saved.error);
+  for (const fn of ['api_getReport', 'api_getPlayerDetail', 'api_getHistory', 'api_overrideGoal', 'api_savePlayer']) {
+    const r = g.post({ fn, args: ['S20261201'], token: t });
+    assert.equal(r.ok, false, fn);
+    assert.equal(r.code, 'INPUT_ONLY', fn);
+  }
+  // 閲覧可の端末（iPad）では前回値が見える
+  const full = g.post({ fn: 'api_getEntry', args: ['S20261130'], token: admin }).result;
+  assert.equal(full.entries[pid + '|squat'].prev.value, 100);
+});
+
+test('管理者でも入力専用の端末では管理者の操作ができない', () => {
+  const g = world();
+  const t = g.loginAs('admin@example.com', '入力専用');
+  const boot = g.post({ fn: 'api_bootstrap', token: t }).result;
+  assert.equal(boot.user.isAdmin, false);
+  assert.deepEqual(boot.coaches, []);
+  assert.equal(g.post({ fn: 'api_issueLoginCode', args: ['admin@example.com'], token: t }).code, 'INPUT_ONLY');
+});
+
+test('列が足りない古いシートでも、入力専用のコード発行・ログインができる（列は自動で追加）', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  for (const [name, col] of [['端末', '種別'], ['コーチ', '登録コード種別']]) {
+    const sh = g.spreadsheet().getSheetByName(name);
+    const i = sh.data[0].indexOf(col);
+    sh.data.forEach((line) => line.splice(i, 1));
+  }
+  const c = g.post({ fn: 'api_saveCoach', args: [{ email: 'old@example.com', name: 'O', role: '入力者' }], token: admin }).result.login;
+  const login = g.post({ fn: 'login', args: ['old@example.com', c.code, 'iPhone'] });
+  assert.equal(login.result.inputOnly, true);
+  assert.equal(g.post({ fn: 'api_getReport', args: ['x'], token: login.result.token }).code, 'INPUT_ONLY');
+  // 前からある端末（種別が空）は閲覧可のまま
+  assert.equal(g.post({ fn: 'api_bootstrap', token: admin }).result.user.isAdmin, true);
+});
+
+test('入力専用の端末では、14日より前の測定日は開けず一覧にも出ない', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  const pid = withRecords(g, admin);
+  const today = g.call('today_');
+  const d = new Date(today + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() - 3);
+  const recent = d.toISOString().slice(0, 10);
+  g.post({ fn: 'api_createSession', args: [{ date: recent, height: false }], token: admin });
+  const t = g.loginAs('admin@example.com', '入力専用');
+  const boot = g.post({ fn: 'api_bootstrap', token: t }).result;
+  const c = new Date(today + 'T00:00:00Z'); c.setUTCDate(c.getUTCDate() - 14);
+  const cutoff = c.toISOString().slice(0, 10);
+  assert.deepEqual(boot.sessions.map((s) => s.date).filter((x) => x < cutoff), []);
+  assert.ok(!boot.sessions.some((s) => s.date === '2026-10-30'));
+  assert.ok(boot.sessions.some((s) => s.date === recent));
+  const old = g.post({ fn: 'api_getEntry', args: ['S20261030'], token: t });
+  assert.equal(old.code, 'INPUT_ONLY');
+  const oldSave = g.post({ fn: 'api_saveRecords', args: ['S20261030', [{ playerId: pid, itemCode: 'squat', weight: '1', reps: '1', valueType: '実測' }]], token: t });
+  assert.equal(oldSave.code, 'INPUT_ONLY');
+  assert.equal(g.post({ fn: 'api_getEntry', args: ['S' + recent.replace(/-/g, '')], token: t }).ok, true);
 });

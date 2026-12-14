@@ -24,6 +24,7 @@ function doPost(e) {
 function handleRequest_(body) {
   REQUEST_MODE_ = true;
   REQUEST_EMAIL_ = null;
+  REQUEST_INPUT_ONLY_ = false;
   DB_CACHE_ = {};
   try {
     var fn = String(body.fn || '');
@@ -34,6 +35,9 @@ function handleRequest_(body) {
       return { ok: false, error: '不明な操作です: ' + fn };
     }
     REQUEST_EMAIL_ = verifyToken_(body.token);
+    if (REQUEST_INPUT_ONLY_ && !INPUT_ONLY_FNS_[fn]) {
+      return { ok: false, error: 'この端末は入力専用です。記録の一覧やグラフは部の iPad で見てください', code: 'INPUT_ONLY' };
+    }
     var result = globalFn_(fn).apply(null, args);
     return { ok: true, result: result === undefined ? null : result };
   } catch (err) {
@@ -41,6 +45,7 @@ function handleRequest_(body) {
   } finally {
     REQUEST_MODE_ = false;
     REQUEST_EMAIL_ = null;
+    REQUEST_INPUT_ONLY_ = false;
   }
 }
 

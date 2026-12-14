@@ -154,9 +154,9 @@ function createGas(opts = {}) {
       return JSON.parse(out.getContent());
     },
     /** 登録コードを発行してログインし、端末トークンを返す */
-    loginAs(email) {
+    loginAs(email, kind) {
       const prev = state.user;
-      const code = this.call('issueLoginCode_', email, 'test').code;
+      const code = this.call('issueLoginCode_', email, 'test', kind).code;
       state.user = prev;
       const r = this.post({ fn: 'login', args: [email, code, 'test'] });
       if (!r.ok) throw new Error(r.error);

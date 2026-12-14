@@ -285,12 +285,39 @@ function api_bootstrap() {
   var next = upcoming.length ? upcoming[0] : null;
   var nextPlanned = latest ? addDays_(latest.date, Calc.toNum(ctx.settings.measure_interval_days) || 14) : null;
 
+  if (user.inputOnly) {
+    // 入力専用の端末には、入力に必要な名簿（名字・学年）と測定日だけを渡す
+    return {
+      user: user, settings: ctx.settings, items: ctx.items, cycles: [], players: players.map(inputOnlyPlayer_),
+      sessions: sessions.filter(function (s) { return inputOnlyOpen_(ctx, s); }), choices: CHOICES, today: ctx.today,
+      home: { latest: stats && inputOnlyOpen_(ctx, stats.session) ? { session: stats.session, missing: stats.missing, total: stats.total, missingNames: [] } : null,
+        next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
+      coaches: []
+    };
+  }
   return {
     user: user, settings: ctx.settings, items: ctx.items, cycles: ctx.cycles, players: players,
     sessions: sessions, choices: CHOICES, today: ctx.today,
     home: { latest: stats, next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
     coaches: user.isAdmin ? coachList_() : []
   };
+}
+
+/** 入力専用の端末で開ける測定日：今日から14日前以降（当日入力と欠席者の後日入力のため） */
+var INPUT_ONLY_DAYS_ = 14;
+function inputOnlyOpen_(ctx, session) {
+  return session.date >= addDays_(ctx.today, -INPUT_ONLY_DAYS_);
+}
+function requireOpenForInput_(user, ctx, session) {
+  if (user.inputOnly && !inputOnlyOpen_(ctx, session)) {
+    var e = new Error('入力専用の端末では、' + INPUT_ONLY_DAYS_ + '日より前の測定日は開けません。部の iPad で開いてください');
+    e.code = 'INPUT_ONLY';
+    throw e;
+  }
+}
+
+function inputOnlyPlayer_(p) {
+  return { id: p.id, name: p.name, kana: p.kana, entryYear: p.entryYear, grade: p.grade, status: p.status, position: p.position };
 }
 
 function coachList_() {
@@ -300,7 +327,8 @@ function coachList_() {
     var email = String(c['メールアドレス']).toLowerCase();
     var exp = String(c['登録コード期限'] || '');
     return { email: email, name: c['氏名'], role: c['権限'], enabled: bool_(c['有効']),
-      devices: devices[email] || 0, codePending: !!(c['登録コードハッシュ'] && exp >= now), codeExpires: exp };
+      devices: (devices[email] || {}).all || 0, inputDevices: (devices[email] || {}).input || 0,
+      codeKind: normalizeKind_(c['登録コード種別']), codePending: !!(c['登録コードハッシュ'] && exp >= now), codeExpires: exp };
   });
 }
 
@@ -368,10 +396,11 @@ function api_updateSession(sessionId, input) {
  * S3・S4 測定入力用。その測定日の全選手・全項目の記録と、前回の記録。
  */
 function api_getEntry(sessionId) {
-  requireCoach_();
+  var user = requireCoach_();
   var ctx = loadCtx_();
   var session = ctx.sessions[ctx.sessionIndex[sessionId]];
   if (!session) throw new Error('測定日が見つかりません');
+  requireOpenForInput_(user, ctx, session);
   var players = sortPlayers_(ctx.players.filter(function (p) {
     if (p.status === '在籍') return true;
     // 在籍以外でも、この測定日に記録があれば表示する（後から状態を変えた場合）
@@ -386,7 +415,8 @@ function api_getEntry(sessionId) {
   players.forEach(function (p) {
     ctx.items.forEach(function (it) {
       var recs = recordsOf_(ctx, sessionId, p.id, it.code);
-      var prev = prevRep_(ctx, sessionId, p.id, it.code);
+      // 入力専用の端末には過去の記録を渡さない（この測定日に入力した分だけ）
+      var prev = user.inputOnly ? null : prevRep_(ctx, sessionId, p.id, it.code);
       var prevRow = prev ? prev.rep.row : null;
       if (!recs.length && !prev) return;
       entries[p.id + '|' + it.code] = {
@@ -398,7 +428,7 @@ function api_getEntry(sessionId) {
       };
     });
   });
-  return { session: session, players: players, entries: entries };
+  return { session: session, players: user.inputOnly ? players.map(inputOnlyPlayer_) : players, entries: entries };
 }
 
 /**
@@ -410,6 +440,7 @@ function api_saveRecords(sessionId, entries) {
   return withLock_(function () {
     var ctx = loadCtx_();
     if (ctx.sessionIndex[sessionId] === undefined) throw new Error('測定日が見つかりません');
+    requireOpenForInput_(user, ctx, ctx.sessions[ctx.sessionIndex[sessionId]]);
     var ts = now_();
     var appended = [];
     var updated = 0, unchanged = 0;
@@ -823,14 +854,14 @@ function api_saveCoach(input) {
     appendRows_(SHEETS.COACHES, [values]);
     logChanges_(SHEETS.COACHES, email, {}, values, user.name);
     // 新しく登録したコーチには、すぐ登録コードを発行する
-    return { ok: true, login: enabled ? issueLoginCode_(email, user.name) : null };
+    return { ok: true, login: enabled ? issueLoginCode_(email, user.name, input.codeKind || DEVICE_KIND_INPUT_) : null };
   });
 }
 
 /** 登録コードを（再）発行する。端末の機種変更・コードの期限切れのとき */
-function api_issueLoginCode(email) {
+function api_issueLoginCode(email, kind) {
   var user = requireAdmin_();
-  return withLock_(function () { return issueLoginCode_(email, user.name); });
+  return withLock_(function () { return issueLoginCode_(email, user.name, kind); });
 }
 
 /** コーチの全端末をログアウトさせる（端末の紛失時など） */

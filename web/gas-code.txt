@@ -294,12 +294,39 @@ function api_bootstrap() {
   var next = upcoming.length ? upcoming[0] : null;
   var nextPlanned = latest ? addDays_(latest.date, Calc.toNum(ctx.settings.measure_interval_days) || 14) : null;
 
+  if (user.inputOnly) {
+    // 入力専用の端末には、入力に必要な名簿（名字・学年）と測定日だけを渡す
+    return {
+      user: user, settings: ctx.settings, items: ctx.items, cycles: [], players: players.map(inputOnlyPlayer_),
+      sessions: sessions.filter(function (s) { return inputOnlyOpen_(ctx, s); }), choices: CHOICES, today: ctx.today,
+      home: { latest: stats && inputOnlyOpen_(ctx, stats.session) ? { session: stats.session, missing: stats.missing, total: stats.total, missingNames: [] } : null,
+        next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
+      coaches: []
+    };
+  }
   return {
     user: user, settings: ctx.settings, items: ctx.items, cycles: ctx.cycles, players: players,
     sessions: sessions, choices: CHOICES, today: ctx.today,
     home: { latest: stats, next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
     coaches: user.isAdmin ? coachList_() : []
   };
+}
+
+/** 入力専用の端末で開ける測定日：今日から14日前以降（当日入力と欠席者の後日入力のため） */
+var INPUT_ONLY_DAYS_ = 14;
+function inputOnlyOpen_(ctx, session) {
+  return session.date >= addDays_(ctx.today, -INPUT_ONLY_DAYS_);
+}
+function requireOpenForInput_(user, ctx, session) {
+  if (user.inputOnly && !inputOnlyOpen_(ctx, session)) {
+    var e = new Error('入力専用の端末では、' + INPUT_ONLY_DAYS_ + '日より前の測定日は開けません。部の iPad で開いてください');
+    e.code = 'INPUT_ONLY';
+    throw e;
+  }
+}
+
+function inputOnlyPlayer_(p) {
+  return { id: p.id, name: p.name, kana: p.kana, entryYear: p.entryYear, grade: p.grade, status: p.status, position: p.position };
 }
 
 function coachList_() {
@@ -309,7 +336,8 @@ function coachList_() {
     var email = String(c['メールアドレス']).toLowerCase();
     var exp = String(c['登録コード期限'] || '');
     return { email: email, name: c['氏名'], role: c['権限'], enabled: bool_(c['有効']),
-      devices: devices[email] || 0, codePending: !!(c['登録コードハッシュ'] && exp >= now), codeExpires: exp };
+      devices: (devices[email] || {}).all || 0, inputDevices: (devices[email] || {}).input || 0,
+      codeKind: normalizeKind_(c['登録コード種別']), codePending: !!(c['登録コードハッシュ'] && exp >= now), codeExpires: exp };
   });
 }
 
@@ -377,10 +405,11 @@ function api_updateSession(sessionId, input) {
  * S3・S4 測定入力用。その測定日の全選手・全項目の記録と、前回の記録。
  */
 function api_getEntry(sessionId) {
-  requireCoach_();
+  var user = requireCoach_();
   var ctx = loadCtx_();
   var session = ctx.sessions[ctx.sessionIndex[sessionId]];
   if (!session) throw new Error('測定日が見つかりません');
+  requireOpenForInput_(user, ctx, session);
   var players = sortPlayers_(ctx.players.filter(function (p) {
     if (p.status === '在籍') return true;
     // 在籍以外でも、この測定日に記録があれば表示する（後から状態を変えた場合）
@@ -395,7 +424,8 @@ function api_getEntry(sessionId) {
   players.forEach(function (p) {
     ctx.items.forEach(function (it) {
       var recs = recordsOf_(ctx, sessionId, p.id, it.code);
-      var prev = prevRep_(ctx, sessionId, p.id, it.code);
+      // 入力専用の端末には過去の記録を渡さない（この測定日に入力した分だけ）
+      var prev = user.inputOnly ? null : prevRep_(ctx, sessionId, p.id, it.code);
       var prevRow = prev ? prev.rep.row : null;
       if (!recs.length && !prev) return;
       entries[p.id + '|' + it.code] = {
@@ -407,7 +437,7 @@ function api_getEntry(sessionId) {
       };
     });
   });
-  return { session: session, players: players, entries: entries };
+  return { session: session, players: user.inputOnly ? players.map(inputOnlyPlayer_) : players, entries: entries };
 }
 
 /**
@@ -419,6 +449,7 @@ function api_saveRecords(sessionId, entries) {
   return withLock_(function () {
     var ctx = loadCtx_();
     if (ctx.sessionIndex[sessionId] === undefined) throw new Error('測定日が見つかりません');
+    requireOpenForInput_(user, ctx, ctx.sessions[ctx.sessionIndex[sessionId]]);
     var ts = now_();
     var appended = [];
     var updated = 0, unchanged = 0;
@@ -832,14 +863,14 @@ function api_saveCoach(input) {
     appendRows_(SHEETS.COACHES, [values]);
     logChanges_(SHEETS.COACHES, email, {}, values, user.name);
     // 新しく登録したコーチには、すぐ登録コードを発行する
-    return { ok: true, login: enabled ? issueLoginCode_(email, user.name) : null };
+    return { ok: true, login: enabled ? issueLoginCode_(email, user.name, input.codeKind || DEVICE_KIND_INPUT_) : null };
   });
 }
 
 /** 登録コードを（再）発行する。端末の機種変更・コードの期限切れのとき */
-function api_issueLoginCode(email) {
+function api_issueLoginCode(email, kind) {
   var user = requireAdmin_();
-  return withLock_(function () { return issueLoginCode_(email, user.name); });
+  return withLock_(function () { return issueLoginCode_(email, user.name, kind); });
 }
 
 /** コーチの全端末をログアウトさせる（端末の紛失時など） */
@@ -931,6 +962,16 @@ function api_getHistory(limit) {
  */
 var REQUEST_EMAIL_ = null;   // doPost で確認した本人のメールアドレス
 var REQUEST_MODE_ = false;   // doPost 経由のときは Session を使わない
+var REQUEST_INPUT_ONLY_ = false; // 入力専用の端末（個人のスマホ）からのリクエスト
+
+/** 端末の種別。入力専用の端末は、測定の入力に必要な最小限のデータしか受け取れない */
+var DEVICE_KIND_FULL_ = '閲覧可';
+var DEVICE_KIND_INPUT_ = '入力専用';
+var INPUT_ONLY_FNS_ = { api_bootstrap: 1, api_getEntry: 1, api_saveRecords: 1, api_createSession: 1, api_suggestHeight: 1 };
+
+function normalizeKind_(kind) {
+  return kind === DEVICE_KIND_INPUT_ || kind === 'input' ? DEVICE_KIND_INPUT_ : DEVICE_KIND_FULL_;
+}
 
 var CODE_ALPHABET_ = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 紛らわしい I O 0 1 を除く
 var CODE_VALID_DAYS_ = 7;
@@ -958,11 +999,13 @@ function requireCoach_() {
   var email = currentEmail_();
   var coach = findCoach_(email);
   if (!coach) throw authError_('権限がありません');
+  var inputOnly = REQUEST_MODE_ && REQUEST_INPUT_ONLY_;
   return {
     email: email,
     name: String(coach['氏名'] || email),
     role: String(coach['権限'] || '入力者'),
-    isAdmin: coach['権限'] === '管理者'
+    isAdmin: coach['権限'] === '管理者' && !inputOnly,
+    inputOnly: inputOnly
   };
 }
 
@@ -998,7 +1041,8 @@ function normalizeCode_(code) {
 }
 
 /** 登録コードを発行する（管理者が実行）。コードそのものは返り値でだけ渡し、シートにはハッシュを残す */
-function issueLoginCode_(email, actor) {
+function issueLoginCode_(email, actor, kind) {
+  kind = normalizeKind_(kind);
   email = String(email || '').trim().toLowerCase();
   var row = rows_(SHEETS.COACHES).filter(function (c) {
     return String(c['メールアドレス']).trim().toLowerCase() === email;
@@ -1009,10 +1053,11 @@ function issueLoginCode_(email, actor) {
   updateRow_(SHEETS.COACHES, row._row, {
     '登録コードハッシュ': sha256_(email + ':' + code),
     '登録コード期限': Utilities.formatDate(expires, tz_(), 'yyyy-MM-dd HH:mm:ss'),
-    'ログイン失敗回数': 0
+    'ログイン失敗回数': 0,
+    '登録コード種別': kind
   });
-  logChanges_(SHEETS.COACHES, email, { '登録コード': '' }, { '登録コード': '発行（' + CODE_VALID_DAYS_ + '日間有効）' }, actor);
-  return { email: email, code: code.slice(0, 4) + '-' + code.slice(4), expires: Utilities.formatDate(expires, tz_(), 'yyyy-MM-dd HH:mm') };
+  logChanges_(SHEETS.COACHES, email, { '登録コード': '' }, { '登録コード': '発行（' + kind + '・' + CODE_VALID_DAYS_ + '日間有効）' }, actor);
+  return { email: email, code: code.slice(0, 4) + '-' + code.slice(4), expires: Utilities.formatDate(expires, tz_(), 'yyyy-MM-dd HH:mm'), kind: kind };
 }
 
 /** ログイン：メールアドレス＋登録コード → 端末トークン */
@@ -1037,14 +1082,15 @@ function login_(email, code, deviceName) {
       throw authError_(hash && expired ? '登録コードの有効期限が切れています。管理者に新しいコードの発行を依頼してください' : generic);
     }
     // コードは1回限り
-    updateRow_(SHEETS.COACHES, row._row, { '登録コードハッシュ': '', '登録コード期限': '', 'ログイン失敗回数': 0 });
+    var kind = normalizeKind_(row['登録コード種別']);
+    updateRow_(SHEETS.COACHES, row._row, { '登録コードハッシュ': '', '登録コード期限': '', 'ログイン失敗回数': 0, '登録コード種別': '' });
     var token = randomCode_(12) + uuidCompact_() + uuidCompact_();
     appendRows_(SHEETS.DEVICES, [{
       'トークンハッシュ': sha256_(token), 'メールアドレス': email, '端末名': String(deviceName || '').slice(0, 80),
-      '発行日時': now_(), '最終利用日時': now_(), '有効': true
+      '発行日時': now_(), '最終利用日時': now_(), '有効': true, '種別': kind
     }]);
-    logChanges_(SHEETS.DEVICES, email, { 'ログイン': '' }, { 'ログイン': String(deviceName || '端末').slice(0, 80) }, row['氏名'] || email);
-    return { token: token, email: email, name: row['氏名'] || email, role: row['権限'] || '入力者' };
+    logChanges_(SHEETS.DEVICES, email, { 'ログイン': '' }, { 'ログイン': String(deviceName || '端末').slice(0, 80) + '（' + kind + '）' }, row['氏名'] || email);
+    return { token: token, email: email, name: row['氏名'] || email, role: row['権限'] || '入力者', inputOnly: kind === DEVICE_KIND_INPUT_ };
   });
 }
 
@@ -1052,7 +1098,7 @@ function uuidCompact_() {
   return Utilities.getUuid().replace(/-/g, '');
 }
 
-/** 端末トークンを確認して本人のメールアドレスを返す。無効なら AUTH エラー */
+/** 端末トークンを確認して本人のメールアドレスを返す。無効なら AUTH エラー。入力専用の端末なら REQUEST_INPUT_ONLY_ を立てる */
 function verifyToken_(token) {
   if (!token || String(token).length < 40) throw authError_('ログインしてください');
   var hash = sha256_(token);
@@ -1061,6 +1107,7 @@ function verifyToken_(token) {
   if (!dev || !bool_(dev['有効'])) throw authError_('ログインの有効期限が切れました。もう一度ログインしてください');
   var email = String(dev['メールアドレス']).toLowerCase();
   if (!findCoach_(email)) throw authError_('権限がありません');
+  REQUEST_INPUT_ONLY_ = normalizeKind_(dev['種別']) === DEVICE_KIND_INPUT_;
   // 最終利用日時は1時間に1回だけ書く（書き込みを減らす）
   var last = Date.parse(String(dev['最終利用日時']).replace(' ', 'T') + '+09:00');
   if (!last || Date.now() - last > TOKEN_TOUCH_INTERVAL_MS_) {
@@ -1100,7 +1147,9 @@ function deviceCounts_() {
   rows_(SHEETS.DEVICES).forEach(function (d) {
     if (!bool_(d['有効'])) return;
     var e = String(d['メールアドレス']).toLowerCase();
-    counts[e] = (counts[e] || 0) + 1;
+    var c = counts[e] = counts[e] || { all: 0, input: 0 };
+    c.all++;
+    if (normalizeKind_(d['種別']) === DEVICE_KIND_INPUT_) c.input++;
   });
   return counts;
 }
@@ -1701,6 +1750,7 @@ function doPost(e) {
 function handleRequest_(body) {
   REQUEST_MODE_ = true;
   REQUEST_EMAIL_ = null;
+  REQUEST_INPUT_ONLY_ = false;
   DB_CACHE_ = {};
   try {
     var fn = String(body.fn || '');
@@ -1711,6 +1761,9 @@ function handleRequest_(body) {
       return { ok: false, error: '不明な操作です: ' + fn };
     }
     REQUEST_EMAIL_ = verifyToken_(body.token);
+    if (REQUEST_INPUT_ONLY_ && !INPUT_ONLY_FNS_[fn]) {
+      return { ok: false, error: 'この端末は入力専用です。記録の一覧やグラフは部の iPad で見てください', code: 'INPUT_ONLY' };
+    }
     var result = globalFn_(fn).apply(null, args);
     return { ok: true, result: result === undefined ? null : result };
   } catch (err) {
@@ -1718,6 +1771,7 @@ function handleRequest_(body) {
   } finally {
     REQUEST_MODE_ = false;
     REQUEST_EMAIL_ = null;
+    REQUEST_INPUT_ONLY_ = false;
   }
 }
 
@@ -1830,8 +1884,23 @@ function toCellValues_(headers, obj) {
   });
 }
 
+/** 新しい版で増えた列がシートになければ見出しを足す（setup を再実行しなくても動くように） */
+function addMissingHeaders_(name, keys) {
+  var known = HEADERS[name] || [];
+  var t = readTable_(name);
+  var missing = keys.filter(function (k) { return known.indexOf(k) >= 0 && t.headers.indexOf(k) < 0; });
+  if (!missing.length) return t;
+  var sh = sheet_(name);
+  sh.getRange(1, t.headers.length + 1, 1, missing.length).setValues([missing]).setFontWeight('bold');
+  invalidate_(name);
+  return readTable_(name);
+}
+
 function appendRows_(name, objs) {
   if (!objs.length) return;
+  var keys = {};
+  objs.forEach(function (o) { Object.keys(o).forEach(function (k) { keys[k] = 1; }); });
+  addMissingHeaders_(name, Object.keys(keys));
   var t = readTable_(name);
   var sh = sheet_(name);
   var values = objs.map(function (o) { return toCellValues_(t.headers, o); });
@@ -1841,7 +1910,7 @@ function appendRows_(name, objs) {
 
 /** 行を書き換える。changes に含まれる列だけを更新する */
 function updateRow_(name, row, changes) {
-  var t = readTable_(name);
+  var t = addMissingHeaders_(name, Object.keys(changes));
   var sh = sheet_(name);
   var range = sh.getRange(row, 1, 1, t.headers.length);
   var current = range.getValues()[0];
@@ -1922,7 +1991,7 @@ var SHEETS = {
 var HEADERS = {};
 HEADERS[SHEETS.PLAYERS] = ['選手ID', '氏名', 'ふりがな', '入学年度', '在籍状況', 'ポジション', 'サブポジション',
   '投打', '体重目標', '目標体重kg', '備考', '登録日時', '更新日時'];
-HEADERS[SHEETS.COACHES] = ['メールアドレス', '氏名', '権限', '有効', '登録コードハッシュ', '登録コード期限', 'ログイン失敗回数'];
+HEADERS[SHEETS.COACHES] = ['メールアドレス', '氏名', '権限', '有効', '登録コードハッシュ', '登録コード期限', 'ログイン失敗回数', '登録コード種別'];
 HEADERS[SHEETS.ITEMS] = ['項目コード', '項目名', '区分', '入力形式', '単位', '良い方向', '入力下限', '入力上限',
   'BIG3対象', '有効', '表示順', '備考', 'グラフ最小幅'];
 HEADERS[SHEETS.SESSIONS] = ['測定日ID', '測定日', '区分', '身長測定', '練習モード', '実施条件', '作成者', '作成日時'];
@@ -1934,7 +2003,7 @@ HEADERS[SHEETS.SETTINGS] = ['設定キー', '値', '説明'];
 HEADERS[SHEETS.CYCLES] = ['モード', '回目', '割合', '回数', 'セット数'];
 HEADERS[SHEETS.ADJUST] = ['測定日ID', '選手ID', '項目コード', '回目', '重量kg', '回数', 'セット数', '理由',
   '入力者', '更新日時'];
-HEADERS[SHEETS.DEVICES] = ['トークンハッシュ', 'メールアドレス', '端末名', '発行日時', '最終利用日時', '有効'];
+HEADERS[SHEETS.DEVICES] = ['トークンハッシュ', 'メールアドレス', '端末名', '発行日時', '最終利用日時', '有効', '種別'];
 HEADERS[SHEETS.HISTORY] = ['日時', '操作者', 'シート名', '対象ID', '列名', '変更前', '変更後'];
 
 var CHOICES = {

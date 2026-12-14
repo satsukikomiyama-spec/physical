@@ -81,8 +81,23 @@ function toCellValues_(headers, obj) {
   });
 }
 
+/** 新しい版で増えた列がシートになければ見出しを足す（setup を再実行しなくても動くように） */
+function addMissingHeaders_(name, keys) {
+  var known = HEADERS[name] || [];
+  var t = readTable_(name);
+  var missing = keys.filter(function (k) { return known.indexOf(k) >= 0 && t.headers.indexOf(k) < 0; });
+  if (!missing.length) return t;
+  var sh = sheet_(name);
+  sh.getRange(1, t.headers.length + 1, 1, missing.length).setValues([missing]).setFontWeight('bold');
+  invalidate_(name);
+  return readTable_(name);
+}
+
 function appendRows_(name, objs) {
   if (!objs.length) return;
+  var keys = {};
+  objs.forEach(function (o) { Object.keys(o).forEach(function (k) { keys[k] = 1; }); });
+  addMissingHeaders_(name, Object.keys(keys));
   var t = readTable_(name);
   var sh = sheet_(name);
   var values = objs.map(function (o) { return toCellValues_(t.headers, o); });
@@ -92,7 +107,7 @@ function appendRows_(name, objs) {
 
 /** 行を書き換える。changes に含まれる列だけを更新する */
 function updateRow_(name, row, changes) {
-  var t = readTable_(name);
+  var t = addMissingHeaders_(name, Object.keys(changes));
   var sh = sheet_(name);
   var range = sh.getRange(row, 1, 1, t.headers.length);
   var current = range.getValues()[0];

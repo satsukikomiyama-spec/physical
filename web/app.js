@@ -33,6 +33,23 @@
     try { var v = localStorage.getItem(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
   }
   function getAuth() { return load(AUTH_KEY); }
+  /** 入力専用の端末（個人のスマホ）か。読み込んだデータを端末に残さない */
+  function isInputOnly() { var a = getAuth(); return !!(a && a.inputOnly); }
+  // 読み込みデータの一時保存先：入力専用の端末はアプリを閉じると消える sessionStorage
+  function cacheStorage() { try { return isInputOnly() ? sessionStorage : localStorage; } catch (e) { return localStorage; } }
+  function cacheSet(key, value) {
+    try { cacheStorage().setItem(key, JSON.stringify(value)); return true; } catch (e) { return false; }
+  }
+  function cacheGet(key) {
+    try { var v = cacheStorage().getItem(key); return v ? JSON.parse(v) : null; } catch (e) { return null; }
+  }
+  function cacheRemove(key) { try { cacheStorage().removeItem(key); } catch (e) {} }
+  /** 端末に残した読み込みデータを全部消す */
+  function clearReadCache() {
+    [localStorage, window.sessionStorage].forEach(function (st) {
+      try { Object.keys(st).forEach(function (k) { if (k.indexOf(CACHE_PREFIX) === 0 || k === CACHE_INDEX) st.removeItem(k); }); } catch (e) {}
+    });
+  }
 
   function netError(msg) { var e = new Error(msg); e.network = true; return e; }
 
@@ -57,16 +74,16 @@
 
   function cacheKey(fn, args) { return CACHE_PREFIX + fn + ':' + JSON.stringify(args); }
   function cachePut(key, res) {
-    var idx = load(CACHE_INDEX) || [];
+    var idx = cacheGet(CACHE_INDEX) || [];
     idx = idx.filter(function (k) { return k !== key; });
     idx.push(key);
-    while (idx.length > 40) { try { localStorage.removeItem(idx.shift()); } catch (e) {} }
-    if (!store(key, { at: Date.now(), res: res })) {
+    while (idx.length > 40) cacheRemove(idx.shift());
+    if (!cacheSet(key, { at: Date.now(), res: res })) {
       // 容量不足なら古いものから消してもう一度
-      while (idx.length > 5) { try { localStorage.removeItem(idx.shift()); } catch (e) {} }
-      store(key, { at: Date.now(), res: res });
+      while (idx.length > 5) cacheRemove(idx.shift());
+      cacheSet(key, { at: Date.now(), res: res });
     }
-    store(CACHE_INDEX, idx);
+    cacheSet(CACHE_INDEX, idx);
   }
 
   /** 画面から呼ぶ API。読み込み系は通信できないとき端末に残した最後のデータを返す */
@@ -82,7 +99,7 @@
       if (e.network) {
         setOnline(false);
         if (READ_FNS[fn]) {
-          var c = load(key);
+          var c = cacheGet(key);
           if (c) { staleAt = c.at; updateNetBar(); return c.res; }
           throw netError('通信できず、この画面のデータも端末に残っていません。電波の良い場所で開いてください');
         }
@@ -275,6 +292,7 @@
   // ルーター
   // ====================================================================
   var routes = {};
+  var INPUT_ONLY_ROUTES = { home: 1, 'session-new': 1, entry: 1, 'entry-player': 1, logout: 1 };
   var lastHash = location.hash;
   function route() {
     if (leaveGuard && !leaveGuard()) {
@@ -287,6 +305,10 @@
     var parts = location.hash.replace(/^#/, '').split('/').map(decodeURIComponent);
     var name = parts[0] || 'home';
     var fn = routes[name] || routes.home;
+    if (B && B.user.inputOnly && !INPUT_ONLY_ROUTES[name] && routes[name]) {
+      app.innerHTML = '<h1>入力専用の端末です</h1><div class="warn">この画面は部の iPad で見てください。この端末では測定の入力だけができます。</div><p><a class="btn" href="#home">ホームへ</a></p>';
+      return;
+    }
     window.scrollTo(0, 0);
     try { fn.apply(null, parts.slice(1)); } catch (e) { showError(e); }
   }
@@ -320,9 +342,11 @@
     html += '<a class="btn primary" href="#session-new">測定日の作成<span style="color:#dfe7f7">新しい測定日</span></a>';
     html += '<a class="btn" href="#entry/' + esc(sid) + '">種目別入力<span>測定当日はこちら</span></a>';
     html += '<a class="btn" href="#entry-player/' + esc(sid) + '">選手別入力<span>欠席者の後日入力</span></a>';
-    html += '<a class="btn" href="#players">選手一覧・詳細<span>推移グラフ</span></a>';
-    html += '<a class="btn" href="#report/' + esc(sid) + '">目標・練習重量<span>上書き・調整</span></a>';
-    html += '<a class="btn" href="#print/' + esc(sid) + '">印刷用一覧<span>A4横</span></a>';
+    if (!B.user.inputOnly) {
+      html += '<a class="btn" href="#players">選手一覧・詳細<span>推移グラフ</span></a>';
+      html += '<a class="btn" href="#report/' + esc(sid) + '">目標・練習重量<span>上書き・調整</span></a>';
+      html += '<a class="btn" href="#print/' + esc(sid) + '">印刷用一覧<span>A4横</span></a>';
+    }
     if (B.user.isAdmin) html += '<a class="btn" href="#admin">名簿・設定<span>管理者のみ</span></a>';
     html += '</div>';
     if (B.sessions.length) {
@@ -332,6 +356,9 @@
           esc(s.type) + '・' + esc(s.mode) + (s.height ? '・身長' : '') + '</span></span><span>›</span></a>';
       });
       html += '</div>';
+    }
+    if (B.user.inputOnly) {
+      html += '<div class="notice small" style="margin-top:16px">この端末は<b>入力専用</b>です。記録の一覧やグラフ、目標は部の iPad で見てください。入力したデータは送信後この端末に残りません。</div>';
     }
     html += '<p class="tiny muted" style="margin-top:24px">' + esc(B.user.name) + '（' + esc(B.user.email) + '）でログイン中　<a href="#logout">この端末をログアウト</a></p>';
     if (!B.players.length) {
@@ -551,7 +578,7 @@
     var others = ent && ent.records.length > 1 ? '<div class="tiny muted">この日は他に' + (ent.records.length - 1) + 'セットの記録があります（代表値は推定1RMが最も高い記録）</div>' : '';
     var h = '<div class="erow' + (v.reason ? ' absent' : '') + (isDirty(k) ? ' dirty' : '') + '" id="row-' + esc(k) + '">';
     h += '<div class="who">' + title + '</div>';
-    h += '<div class="prev">' + esc(prevLine(ent ? ent.prev : null, item)) + '</div>';
+    if (!B.user.inputOnly) h += '<div class="prev">' + esc(prevLine(ent ? ent.prev : null, item)) + '</div>';
     var dis = v.reason ? ' disabled' : '';
     if (item.inputType === '単一値') {
       h += '<div class="inputs single"><div class="unit-in"><input type="text" inputmode="decimal" autocomplete="off" aria-label="' + esc(item.name) + '" data-k="' + esc(k) + '" data-f="value" value="' + esc(v.value) + '" placeholder="' + esc(item.name) + '"' + dis + '><i>' + esc(item.unit) + '</i></div></div>';
@@ -1479,7 +1506,8 @@
     var text = '明聖野球部 フィジカル測定アプリ\n' + appUrl() + '\nメールアドレス：' + login.email + '\n登録コード：' + login.code + '\n（' + login.expires + ' まで有効・1回限り）';
     modal('<h2 style="margin-top:0">登録コード</h2><div class="small">' + esc(name || login.email) + ' さんに、次の内容を伝えてください。アプリを開いてメールアドレスと登録コードを入力するとログインできます。</div>' +
       '<div class="card" style="margin-top:10px;text-align:center"><div class="tiny muted">登録コード</div><div style="font-size:32px;font-weight:700;letter-spacing:4px">' + esc(login.code) + '</div>' +
-      '<div class="tiny muted">' + esc(login.email) + '・' + esc(login.expires) + ' まで有効・1回限り</div></div>' +
+      '<div class="tiny muted">' + esc(login.email) + '・' + esc(login.expires) + ' まで有効・1回限り</div>' +
+      (login.kind ? '<div class="small" style="margin-top:4px"><b>' + esc(login.kind === '入力専用' ? '個人のスマホ用（入力専用）' : '部の iPad 用（閲覧可）') + '</b></div>' : '') + '</div>' +
       '<div class="tiny muted" style="word-break:break-all">アプリのURL：' + esc(appUrl()) + '</div>' +
       '<div class="grid2" style="margin-top:10px"><button class="btn" id="lcclose">閉じる</button><button class="btn primary" id="lcshare">送る・コピー</button></div>',
     function (m, close) {
@@ -1492,12 +1520,14 @@
   }
 
   function adminCoaches(body) {
-    var html = '<div class="tiny muted">アプリを使えるのは、ここに登録され「有効」になっているコーチだけです。登録すると<b>登録コード</b>が表示されるので本人に伝えてください。機種変更やコードの期限切れのときは「コード発行」で出し直します。端末をなくしたときは「全端末ログアウト」を押してください。</div>';
+    var html = '<div class="tiny muted">アプリを使えるのは、ここに登録され「有効」になっているコーチだけです。登録すると<b>登録コード</b>が表示されるので本人に伝えてください。機種変更やコードの期限切れのときは「コード発行」で出し直します。端末をなくしたときは「全端末ログアウト」を押してください。</div>' +
+      '<div class="notice small" style="margin-top:8px">登録コードは端末ごとに種類を選びます。<br><b>入力専用</b>（個人のスマホ）：測定の入力だけ。一覧・グラフ・過去の記録は見られず、データは端末に残りません。<br><b>閲覧可</b>（部の iPad）：すべての画面が使えます。</div>';
     html += '<div class="list" style="margin-top:8px">';
     B.coaches.forEach(function (c) {
       html += '<div class="card"><div style="display:flex;justify-content:space-between;gap:8px"><b>' + esc(c.name) + '</b><span class="small">' + esc(c.role) + '・' + (c.enabled ? '有効' : '無効') + '</span></div>' +
         '<div class="tiny muted">' + esc(c.email) + '</div>' +
-        '<div class="tiny">ログイン中の端末 ' + c.devices + '台' + (c.codePending ? '・登録コード発行済み（' + esc(c.codeExpires.slice(0, 16)) + ' まで）' : '') + '</div>' +
+        '<div class="tiny">ログイン中の端末 ' + c.devices + '台' + (c.inputDevices ? '（うち入力専用 ' + c.inputDevices + '台）' : '') +
+        (c.codePending ? '・' + esc(c.codeKind || '') + 'の登録コード発行済み（' + esc(c.codeExpires.slice(0, 16)) + ' まで）' : '') + '</div>' +
         '<div style="display:flex;gap:6px;margin-top:6px;flex-wrap:wrap"><button class="btn small" data-ce="' + esc(c.email) + '">編集</button>' +
         (c.enabled ? '<button class="btn small" data-code="' + esc(c.email) + '">コード発行</button>' : '') +
         (c.devices ? '<button class="btn small" data-revoke="' + esc(c.email) + '">全端末ログアウト</button>' : '') + '</div></div>';
@@ -1506,6 +1536,7 @@
       '<label class="field"><span>メールアドレス（本人の確認と記録に使います）</span><input type="email" id="ce" autocomplete="off"></label>' +
       '<label class="field"><span>氏名（入力者名として記録に残ります）</span><input type="text" id="cn"></label>' +
       '<label class="field"><span>権限</span>' + selectHtml('cr', B.choices.role, '入力者') + '</label>' +
+      '<label class="field"><span>新しく登録するときの登録コード</span><select id="ck"><option value="入力専用">個人のスマホ（入力専用）</option><option value="閲覧可">部の iPad（閲覧可）</option></select></label>' +
       '<label class="check"><input type="checkbox" id="cen" checked> 有効（外すと全端末からログアウトします）</label>' +
       '<button class="btn primary block" id="csv">保存</button></div>';
     body.innerHTML = html;
@@ -1523,11 +1554,23 @@
     body.querySelectorAll('[data-code]').forEach(function (b) {
       b.addEventListener('click', function () {
         var c = coach(b.getAttribute('data-code'));
-        if (c.codePending && !confirm('発行済みのコードは使えなくなります。新しいコードを発行しますか？')) return;
-        api('api_issueLoginCode', c.email).then(function (login) {
-          showLoginCode(login, c.name);
-          return reloadBoot();
-        }).then(function () { routes.admin('coaches'); }).catch(function (e) { toast(errText(e), 'err'); });
+        modal('<h2 style="margin-top:0">登録コードを発行</h2><div class="small">' + esc(c.name) + ' さんが使う端末を選んでください。' +
+          (c.codePending ? '<br>発行済みのコードは使えなくなります。' : '') + '</div>' +
+          '<button class="btn primary block" style="margin-top:12px" data-kind="入力専用">個人のスマホ（入力専用）</button>' +
+          '<button class="btn block" style="margin-top:8px" data-kind="閲覧可">部の iPad（閲覧可）</button>' +
+          '<button class="btn block" style="margin-top:8px" id="kc">やめる</button>',
+        function (m, close) {
+          m.querySelector('#kc').addEventListener('click', close);
+          m.querySelectorAll('[data-kind]').forEach(function (kb) {
+            kb.addEventListener('click', function () {
+              close();
+              api('api_issueLoginCode', c.email, kb.getAttribute('data-kind')).then(function (login) {
+                showLoginCode(login, c.name);
+                return reloadBoot();
+              }).then(function () { routes.admin('coaches'); }).catch(function (e) { toast(errText(e), 'err'); });
+            });
+          });
+        });
       });
     });
     body.querySelectorAll('[data-revoke]').forEach(function (b) {
@@ -1543,7 +1586,7 @@
     document.getElementById('csv').addEventListener('click', function () {
       var name = document.getElementById('cn').value;
       api('api_saveCoach', { email: document.getElementById('ce').value, name: name,
-        role: document.getElementById('cr').value, enabled: document.getElementById('cen').checked })
+        role: document.getElementById('cr').value, enabled: document.getElementById('cen').checked, codeKind: document.getElementById('ck').value })
         .then(function (r) {
           return reloadBoot().then(function () {
             routes.admin('coaches');
@@ -1680,7 +1723,8 @@
       btn.disabled = true;
       btn.textContent = 'ログイン中…';
       rawCall('login', [email, code, deviceName()], '').then(function (r) {
-        store(AUTH_KEY, { token: r.token, email: r.email, name: r.name });
+        clearReadCache();
+        store(AUTH_KEY, { token: r.token, email: r.email, name: r.name, inputOnly: !!r.inputOnly });
         store('mp:lastEmail', r.email);
         toast(r.name + ' さん、ログインしました');
         start();
@@ -1695,6 +1739,7 @@
   function authLost(message) {
     var a = getAuth();
     try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
+    clearReadCache();
     if (a) showLogin(message || 'もう一度ログインしてください');
   }
 
@@ -1708,7 +1753,7 @@
     var a = getAuth();
     rawCall('logout', [], a && a.token).catch(function () {});
     try { localStorage.removeItem(AUTH_KEY); } catch (e) {}
-    Object.keys(localStorage).forEach(function (k) { if (k.indexOf(CACHE_PREFIX) === 0) localStorage.removeItem(k); });
+    clearReadCache();
     history.replaceState(null, '', location.pathname + location.search);
     showLogin('ログアウトしました');
   };
@@ -1720,7 +1765,13 @@
     if (!getAuth()) { showLogin(); return; }
     loading();
     reloadBoot().then(function () {
-      document.getElementById('who').innerHTML = esc(B.user.name) + '（' + esc(B.user.role) + '）';
+      var a = getAuth();
+      if (a && !!a.inputOnly !== !!B.user.inputOnly) {
+        clearReadCache();
+        a.inputOnly = !!B.user.inputOnly;
+        store(AUTH_KEY, a);
+      }
+      document.getElementById('who').innerHTML = esc(B.user.name) + '（' + (B.user.inputOnly ? '入力専用' : esc(B.user.role)) + '）';
       route();
       flushOutbox();
     }).catch(function (e) {
