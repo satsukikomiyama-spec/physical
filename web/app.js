@@ -1256,15 +1256,15 @@
       Object.keys(years).sort().map(function (y) {
         return esc(y) + '年度入学（在籍' + years[y] + '人）：今年度 ' + (fy - Number(y) + 1) + '年 → ' + (fy + 1) + '年度 ' + (fy - Number(y) + 2) + '年';
       }).join('<br>') + '</div>';
-    html += '<button class="btn primary block" id="addp">＋ 選手を追加</button>';
+    html += '<div class="grid2"><button class="btn primary" id="addp">＋ 選手を追加</button><button class="btn" id="bulkp">まとめて追加</button></div>';
     html += '<div class="tiny muted" style="margin:6px 0">選手は削除できません。退部・引退・卒業は在籍状況を変更してください（過去の記録は残ります）。</div><div class="list">';
     B.players.forEach(function (p) {
-      html += '<a class="item" href="javascript:void(0)" data-pid="' + esc(p.id) + '"><span><b>' + esc(p.name) + '</b> <span class="small muted">' + esc(p.id) + '・' +
-        esc(gradeLabel(p.grade)) + '・' + esc(p.position || '') + '・' + esc(p.status) + '</span></span><span>編集</span></a>';
+      html += '<a class="item" href="javascript:void(0)" data-pid="' + esc(p.id) + '"><span><b>' + esc(p.name) + '</b> <span class="small muted">' + esc([p.id, gradeLabel(p.grade), p.position, p.status].filter(Boolean).join('・')) + '</span></span><span>編集</span></a>';
     });
     html += '</div>';
     body.innerHTML = html;
     document.getElementById('addp').addEventListener('click', function () { playerForm(null); });
+    document.getElementById('bulkp').addEventListener('click', bulkPlayerForm);
     body.querySelectorAll('[data-pid]').forEach(function (a) {
       a.addEventListener('click', function () { playerForm(playerById(a.getAttribute('data-pid'))); });
     });
@@ -1306,6 +1306,72 @@
         api('api_savePlayer', input).then(function () { return reloadBoot(); }).then(function () {
           close(); toast('保存しました'); routes.admin('players');
         }).catch(function (e) { btn.disabled = false; toast(errText(e), 'err'); });
+      });
+    });
+  }
+
+  // 「2年 山田太郎（やまだたろう）」のような行を読み取る
+  function parsePlayerLines(text, fy) {
+    var names = {};
+    B.players.forEach(function (p) { names[String(p.name).replace(/\s/g, '')] = true; });
+    return String(text || '').split(/\r?\n/).map(function (line) {
+      var raw = line.trim();
+      if (!raw) return null;
+      var t = raw.replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); });
+      var m = t.match(/^([1-3])\s*年(?:生)?[\s　,、]*(.+)$/);
+      if (!m) return { raw: raw, error: '学年が読み取れません（例：2年 山田太郎）' };
+      var rest = m[2].trim(), kana = '';
+      var k = rest.match(/^(.+?)[\s　]*[（(]\s*([^）)]*?)\s*[）)]?\s*$/);
+      if (k) { rest = k[1].trim(); kana = k[2].trim(); }
+      if (!rest) return { raw: raw, error: '名前がありません' };
+      var grade = Number(m[1]);
+      var r = { raw: raw, name: rest, kana: kana, grade: grade, entryYear: fy - grade + 1 };
+      var key = rest.replace(/[\s　]/g, '');
+      if (names[key]) r.error = '同じ名前の選手が登録済みです';
+      names[key] = true;
+      return r;
+    }).filter(Boolean);
+  }
+
+  function bulkPlayerForm() {
+    var fy = B.home.fiscalYear;
+    modal('<h2 style="margin-top:0">選手をまとめて追加</h2>' +
+      '<div class="small">1人1行で「学年 名前（ふりがな）」を貼り付けてください。ふりがなは省略できます。ポジションなどはあとから各選手の「編集」で入れられます。</div>' +
+      '<textarea id="bt" rows="10" style="width:100%;margin-top:8px" placeholder="2年 山田太郎（やまだたろう）&#10;1年 佐藤次郎（さとうじろう）"></textarea>' +
+      '<div id="bprev" class="small" style="margin-top:8px"></div>' +
+      '<div class="grid2" style="margin-top:10px"><button class="btn" id="bc">閉じる</button><button class="btn primary" id="bsv" disabled>登録する</button></div>',
+    function (m, close) {
+      var list = [];
+      var ta = m.querySelector('#bt'), prev = m.querySelector('#bprev'), sv = m.querySelector('#bsv');
+      function upd() {
+        list = parsePlayerLines(ta.value, fy);
+        var ok = list.filter(function (r) { return !r.error; });
+        prev.innerHTML = list.length ? '<b>' + ok.length + '人を登録します</b>' + (ok.length < list.length ? '（' + (list.length - ok.length) + '行は登録しません）' : '') +
+          '<table class="admin" style="margin-top:6px"><tbody>' + list.map(function (r) {
+            return r.error ? '<tr><td colspan="3" style="color:#b42318">✕ ' + esc(r.raw) + '<br><span class="tiny">' + esc(r.error) + '</span></td></tr>'
+              : '<tr><td>' + r.grade + '年</td><td>' + esc(r.name) + '<div class="tiny muted">' + esc(r.kana) + '</div></td><td class="tiny muted">' + r.entryYear + '年度入学</td></tr>';
+          }).join('') + '</tbody></table>' : '';
+        sv.disabled = !ok.length;
+      }
+      ta.addEventListener('input', upd);
+      m.querySelector('#bc').addEventListener('click', close);
+      sv.addEventListener('click', function () {
+        var ok = list.filter(function (r) { return !r.error; });
+        sv.disabled = true; ta.disabled = true;
+        var done = 0;
+        var chain = Promise.resolve();
+        ok.forEach(function (r) {
+          chain = chain.then(function () {
+            sv.textContent = '登録中… ' + done + '/' + ok.length;
+            return api('api_savePlayer', { '氏名': r.name, 'ふりがな': r.kana, '入学年度': r.entryYear, '在籍状況': '在籍', '体重目標': '維持' });
+          }).then(function () { done++; });
+        });
+        chain.then(function () { return reloadBoot(); }).then(function () {
+          close(); toast(done + '人を登録しました'); routes.admin('players');
+        }).catch(function (e) {
+          toast(done + '人まで登録しました。' + errText(e), 'err');
+          reloadBoot().then(function () { close(); routes.admin('players'); });
+        });
       });
     });
   }
