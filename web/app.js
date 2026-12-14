@@ -1170,7 +1170,7 @@
   };
 
   function printHeader(rep) {
-    return '<div class="phead"><b style="font-size:15px">明聖高校野球部 フィジカル測定一覧</b><span>測定日：' + esc(ymd(rep.session.date)) + '（' + esc(rep.session.type) + '）</span>' +
+    return '<div class="phead"><b style="font-size:15px">野球部 フィジカル測定一覧</b><span>測定日：' + esc(ymd(rep.session.date)) + '（' + esc(rep.session.type) + '）</span>' +
       '<span>練習モード：' + esc(rep.session.mode) + '</span><span>次回測定' + (rep.nextIsPlanned ? '予定' : '') + '日：' + esc(ymd(rep.nextDate)) + '</span>' +
       (rep.session.conditions ? '<span>実施条件：' + esc(rep.session.conditions) + '</span>' : '') + '</div>';
   }
@@ -1503,7 +1503,7 @@
   function appUrl() { return location.origin + location.pathname; }
 
   function showLoginCode(login, name) {
-    var text = '明聖野球部 フィジカル測定アプリ\n' + appUrl() + '\nメールアドレス：' + login.email + '\n登録コード：' + login.code + '\n（' + login.expires + ' まで有効・1回限り）';
+    var text = '野球部 フィジカル測定アプリ\n' + appUrl() + '\nメールアドレス：' + login.email + '\n登録コード：' + login.code + '\n（' + login.expires + ' まで有効・1回限り）';
     modal('<h2 style="margin-top:0">登録コード</h2><div class="small">' + esc(name || login.email) + ' さんに、次の内容を伝えてください。アプリを開いてメールアドレスと登録コードを入力するとログインできます。</div>' +
       '<div class="card" style="margin-top:10px;text-align:center"><div class="tiny muted">登録コード</div><div style="font-size:32px;font-weight:700;letter-spacing:4px">' + esc(login.code) + '</div>' +
       '<div class="tiny muted">' + esc(login.email) + '・' + esc(login.expires) + ' まで有効・1回限り</div>' +

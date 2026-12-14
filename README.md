@@ -1,4 +1,4 @@
-# 明聖高校野球部 フィジカル測定システム（MVP・アプリ版）
+# 野球部 フィジカル測定システム（MVP・アプリ版）
 
 体重・身長・BIG3（ベンチプレス・スクワット・デッドリフト）を測定日ごとにスマートフォンから記録し、推定1RM・次回目標・練習重量を自動計算します。ホーム画面に追加すると、アプリのように全画面で使えます。
 
@@ -52,7 +52,7 @@
    ```bash
    npm install
    npx clasp login
-   npx clasp create --type standalone --title "明聖野球部 フィジカル測定" --rootDir src
+   npx clasp create --type standalone --title "野球部 フィジカル測定" --rootDir src
    npx clasp push
    ```
 
@@ -62,7 +62,7 @@
 
 1. `npx clasp open` で GAS エディタを開きます。
 2. 関数 `setup` を選んで「実行」し、権限の確認が出たら許可します。
-   - 部のドライブにスプレッドシート「明聖高校野球部 フィジカル測定」ができ、全シートと初期データが入ります。
+   - 部のドライブにスプレッドシート「野球部 フィジカル測定」ができ、全シートと初期データが入ります。
    - 実行ログに**管理者の登録コード**（例 `ABCD-EFGH`、7日間有効）が出ます。メモしておきます。
    - 何度実行しても既存データは消えません。
 3. 関数 `runCalcTests` を実行し、「18/18 件成功」と出ることを確認します。
@@ -79,7 +79,7 @@
 
 ### 4. アプリを GitHub Pages に公開する
 
-1. GitHub で新しいリポジトリを作ります（例 `meisei-physical`）。無料プランで GitHub Pages を使うには**公開（Public）リポジトリ**にする必要があります。コードに選手のデータやパスワードは含まれないので、公開しても問題ありません。
+1. GitHub で新しいリポジトリを作ります（例 `physical`）。無料プランで GitHub Pages を使うには**公開（Public）リポジトリ**にする必要があります。コードに選手のデータやパスワードは含まれないので、公開しても問題ありません。
 2. `web/config.js` の `apiUrl` に、手順3でコピーした URL を書きます。
 
    ```js
@@ -93,12 +93,12 @@
    ```bash
    git init && git add . && git commit -m "初回"
    git branch -M main
-   git remote add origin https://github.com/<アカウント>/meisei-physical.git
+   git remote add origin https://github.com/<アカウント>/physical.git
    git push -u origin main
    ```
 
 4. GitHub のリポジトリで Settings → Pages → Source を「**GitHub Actions**」にします。
-5. Actions タブで「アプリを公開」が成功すると、`https://<アカウント>.github.io/meisei-physical/` でアプリが開けます。
+5. Actions タブで「アプリを公開」が成功すると、`https://<アカウント>.github.io/physical/` でアプリが開けます。
 
 ### 5. 管理者がログインして名簿を作る
 

@@ -7,7 +7,7 @@ const path = require('path');
 function buildBundle() {
   const srcDir = path.join(__dirname, '..', 'src');
   const files = fs.readdirSync(srcDir).filter((f) => f.endsWith('.js')).sort();
-  let gs = '/**\n * 明聖高校野球部 フィジカル測定システム（GAS 側のコード一式）\n' +
+  let gs = '/**\n * 野球部 フィジカル測定システム（GAS 側のコード一式）\n' +
     ' * このファイルの中身をすべてコピーして、GAS エディタの「コード.gs」に貼り付けてください。\n' +
     ' * 作成元：src/ ' + files.join(' ') + '\n */\n';
   for (const f of files) {

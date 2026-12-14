@@ -29,7 +29,7 @@ test('コード.gs だけで setup → ログイン → 保存 → 計算テス�
   const login = g.post({ fn: 'login', args: ['bu@example.com', code, 'iPhone'] });
   assert.equal(login.ok, true);
   const t = login.result.token;
-  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '明聖 太郎', '入学年度': 2026 }], token: t });
+  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '山田 太郎', '入学年度': 2026 }], token: t });
   g.post({ fn: 'api_createSession', args: [{ date: '2026-12-19' }], token: t });
   const r = g.post({ fn: 'api_saveRecords', args: ['S20261219', [{ playerId: 'P2026-001', itemCode: 'bench', weight: '55', reps: '5' }]], token: t });
   assert.equal(r.ok, true);

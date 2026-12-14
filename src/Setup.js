@@ -14,7 +14,7 @@ function setup() {
     props.setProperty('SPREADSHEET_ID', id);
   } else {
     ss = SpreadsheetApp.getActiveSpreadsheet();
-    if (!ss) ss = SpreadsheetApp.create('明聖高校野球部 フィジカル測定');
+    if (!ss) ss = SpreadsheetApp.create('野球部 フィジカル測定');
     props.setProperty('SPREADSHEET_ID', ss.getId());
   }
   SS_ = ss;
@@ -94,7 +94,7 @@ function seedRows_(name, keyCol, objs) {
 function seedDemoPlayers() {
   setupIfNeeded_();
   var names = [
-    ['明聖 太郎', 'めいせい たろう', 2026, '投手'], ['青木 蓮', 'あおき れん', 2026, '捕手'],
+    ['山田 太郎', 'やまだ たろう', 2026, '投手'], ['青木 蓮', 'あおき れん', 2026, '捕手'],
     ['石田 湊', 'いしだ みなと', 2026, '内野手'], ['上野 陽翔', 'うえの はると', 2026, '内野手'],
     ['大西 樹', 'おおにし いつき', 2026, '外野手'], ['加藤 悠真', 'かとう ゆうま', 2026, '外野手'],
     ['北村 颯', 'きたむら はやて', 2026, '投手'], ['小林 大翔', 'こばやし ひろと', 2025, '投手'],

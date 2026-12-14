@@ -8,7 +8,7 @@ const { createGas } = require('../dev/gas-mock.js');
 function setupWorld() {
   const g = createGas({ user: 'admin@example.com' });
   g.call('setup');
-  g.call('api_savePlayer', { '氏名': '明聖 太郎', 'ふりがな': 'めいせい たろう', '入学年度': 2025, 'ポジション': '投手', '体重目標': '増量' });
+  g.call('api_savePlayer', { '氏名': '山田 太郎', 'ふりがな': 'やまだ たろう', '入学年度': 2025, 'ポジション': '投手', '体重目標': '増量' });
   g.call('api_savePlayer', { '氏名': '青木 蓮', 'ふりがな': 'あおき れん', '入学年度': 2026, 'ポジション': '捕手', '体重目標': '維持' });
   g.call('api_createSession', { date: '2026-12-05', type: '冬季前', mode: '冬季' });
   g.call('api_createSession', { date: '2026-12-19', type: '定期', mode: '冬季' });

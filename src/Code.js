@@ -69,5 +69,5 @@ function json_(obj) {
 
 /** ブラウザで URL を開いたとき（動作確認用） */
 function doGet() {
-  return json_({ ok: true, app: '明聖高校野球部 フィジカル測定 API', time: now_() });
+  return json_({ ok: true, app: '野球部 フィジカル測定 API', time: now_() });
 }

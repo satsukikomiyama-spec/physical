@@ -105,7 +105,7 @@ test('コーチを無効にする・全端末ログアウト・ログアウト�
 test('API 経由の保存は、端末トークンの本人が入力者として記録される', () => {
   const g = world();
   const admin = g.loginAs('admin@example.com');
-  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '明聖 太郎', '入学年度': 2026 }], token: admin });
+  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '山田 太郎', '入学年度': 2026 }], token: admin });
   g.post({ fn: 'api_createSession', args: [{ date: '2026-12-19' }], token: admin });
   const code = g.post({ fn: 'api_saveCoach', args: [{ email: 'c@example.com', name: '佐藤コーチ', role: '入力者' }], token: admin }).result.login.code;
   const t = g.post({ fn: 'login', args: ['c@example.com', code, 'x'] }).result.token;
@@ -127,10 +127,17 @@ test('スマホ設定ページ用の web/gas-code.txt は src/ をまとめた�
   assert.equal(b, buildBundle());
 });
 
+function jstDay(offset) {
+  const d = new Date(Date.now() + 9 * 3600 * 1000 + offset * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+const OLD_DAY = jstDay(-45), RECENT_DAY = jstDay(-1), NEW_DAY = jstDay(0);
+const sid = (d) => 'S' + d.replace(/-/g, '');
+
 function withRecords(g, admin) {
   g.post({ fn: 'api_savePlayer', args: [{ '氏名': '岩崎', '入学年度': 2025, '備考': '右肩に注意' }], token: admin });
   const pid = g.post({ fn: 'api_bootstrap', token: admin }).result.players[0].id;
-  for (const [date, w] of [['2026-10-30', '100'], ['2026-11-30', '105']]) {
+  for (const [date, w] of [[OLD_DAY, '100'], [RECENT_DAY, '105']]) {
     const s = g.post({ fn: 'api_createSession', args: [{ date, height: false }], token: admin }).result;
     const r = g.post({ fn: 'api_saveRecords', args: [s.id, [{ playerId: pid, itemCode: 'squat', weight: w, reps: '1', valueType: '実測' }]], token: admin });
     assert.equal(r.ok, true, r.error);
@@ -155,24 +162,24 @@ test('入力専用の端末（個人のスマホ）は入力だけでき、一�
   assert.equal(boot.players[0].name, '岩崎');
   assert.equal(boot.players[0].note, undefined);
   assert.deepEqual(boot.cycles, []);
-  const entry = g.post({ fn: 'api_getEntry', args: ['S20261130'], token: t }).result;
+  const entry = g.post({ fn: 'api_getEntry', args: [sid(RECENT_DAY)], token: t }).result;
   assert.equal(entry.entries[pid + '|squat'].prev, null);
   assert.equal(entry.entries[pid + '|squat'].records.length, 1);
   assert.equal(entry.players[0].note, undefined);
   // 前の測定日（この日に記録がない人の前回値）も渡らない
-  const s3 = g.post({ fn: 'api_createSession', args: [{ date: '2026-12-01', height: false }], token: t });
+  const s3 = g.post({ fn: 'api_createSession', args: [{ date: NEW_DAY, height: false }], token: t });
   assert.equal(s3.ok, true);
-  const e3 = g.post({ fn: 'api_getEntry', args: ['S20261201'], token: t }).result;
+  const e3 = g.post({ fn: 'api_getEntry', args: [sid(NEW_DAY)], token: t }).result;
   assert.equal(e3.entries[pid + '|squat'], undefined);
-  const saved = g.post({ fn: 'api_saveRecords', args: ['S20261201', [{ playerId: pid, itemCode: 'squat', weight: '110', reps: '1', valueType: '実測' }]], token: t });
+  const saved = g.post({ fn: 'api_saveRecords', args: [sid(NEW_DAY), [{ playerId: pid, itemCode: 'squat', weight: '110', reps: '1', valueType: '実測' }]], token: t });
   assert.equal(saved.ok, true, saved.error);
   for (const fn of ['api_getReport', 'api_getPlayerDetail', 'api_getHistory', 'api_overrideGoal', 'api_savePlayer']) {
-    const r = g.post({ fn, args: ['S20261201'], token: t });
+    const r = g.post({ fn, args: [sid(NEW_DAY)], token: t });
     assert.equal(r.ok, false, fn);
     assert.equal(r.code, 'INPUT_ONLY', fn);
   }
   // 閲覧可の端末（iPad）では前回値が見える
-  const full = g.post({ fn: 'api_getEntry', args: ['S20261130'], token: admin }).result;
+  const full = g.post({ fn: 'api_getEntry', args: [sid(RECENT_DAY)], token: admin }).result;
   assert.equal(full.entries[pid + '|squat'].prev.value, 100);
 });
 
@@ -214,11 +221,11 @@ test('入力専用の端末では、14日より前の測定日は開けず一覧
   const c = new Date(today + 'T00:00:00Z'); c.setUTCDate(c.getUTCDate() - 14);
   const cutoff = c.toISOString().slice(0, 10);
   assert.deepEqual(boot.sessions.map((s) => s.date).filter((x) => x < cutoff), []);
-  assert.ok(!boot.sessions.some((s) => s.date === '2026-10-30'));
+  assert.ok(!boot.sessions.some((s) => s.date === OLD_DAY));
   assert.ok(boot.sessions.some((s) => s.date === recent));
-  const old = g.post({ fn: 'api_getEntry', args: ['S20261030'], token: t });
+  const old = g.post({ fn: 'api_getEntry', args: [sid(OLD_DAY)], token: t });
   assert.equal(old.code, 'INPUT_ONLY');
-  const oldSave = g.post({ fn: 'api_saveRecords', args: ['S20261030', [{ playerId: pid, itemCode: 'squat', weight: '1', reps: '1', valueType: '実測' }]], token: t });
+  const oldSave = g.post({ fn: 'api_saveRecords', args: [sid(OLD_DAY), [{ playerId: pid, itemCode: 'squat', weight: '1', reps: '1', valueType: '実測' }]], token: t });
   assert.equal(oldSave.code, 'INPUT_ONLY');
   assert.equal(g.post({ fn: 'api_getEntry', args: ['S' + recent.replace(/-/g, '')], token: t }).ok, true);
 });

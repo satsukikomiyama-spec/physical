@@ -3,7 +3,7 @@
  * 画面のファイルだけを端末に保存する（測定データは app.js が別に保存する）。
  * 方式：保存済みのファイルですぐ表示し、裏で最新版を取り直す。次に開いたとき新しい版になる。
  */
-var VERSION = 'v6';
+var VERSION = 'v7';
 var CACHE = 'physical-' + VERSION;
 var FILES = [
   './', 'index.html', 'styles.css', 'app.js', 'calc.js', 'config.js', 'lib/chart.umd.js',
