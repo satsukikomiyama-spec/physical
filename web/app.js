@@ -334,7 +334,7 @@
       (latest ? esc(mdy(latest.session.date)) : '—') + '</div>' +
       (latest ? '<div class="tiny muted">未入力の選手 <b>' + latest.missing + '</b> / ' + latest.total + '人</div>' : '') + '</div>';
     html += '</div>';
-    if (latest && latest.missing) {
+    if (latest && latest.missing && latest.missingNames.length) {
       html += '<details class="card small"><summary>未入力の選手（' + latest.missing + '人）</summary>' +
         esc(latest.missingNames.join('、')) + '</details>';
     }
