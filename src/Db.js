@@ -21,6 +21,11 @@ function ss_() {
 
 function sheet_(name) {
   var sh = ss_().getSheetByName(name);
+  if (!sh && HEADERS[name] && ss_().getSheetByName(SHEETS.PLAYERS)) {
+    // 新しい版で増えたシートは自動で作る（setup を再実行しなくても動くように）
+    ensureSheet_(ss_(), name, HEADERS[name]);
+    sh = ss_().getSheetByName(name);
+  }
   if (!sh) throw new Error('シート「' + name + '」がありません。setup() を実行してください');
   return sh;
 }

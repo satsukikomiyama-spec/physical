@@ -127,6 +127,11 @@
   /* 目標・練習重量 */
   .plan { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px; font-size: 14px; margin-top: 6px; }
   .plan div { background: #f3f5f8; border-radius: 6px; padding: 4px 6px; }
+  .plan .step { display: block; width: 100%; text-align: left; font: inherit; color: inherit; background: #f3f5f8; border: 2px solid transparent; border-radius: 8px; padding: 6px 8px; min-height: 52px; cursor: pointer; }
+  .plan .step.next { border-color: #2a4f9c; background: #fff; }
+  .plan .step.done { background: #e3f4e1; color: #2d5a2a; }
+  .plan .step .done-date { display: block; }
+  .ok-line { color: #2d6a27; }
   .goal { font-size: 20px; font-weight: 700; }
 
   /* モーダル */

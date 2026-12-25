@@ -55,7 +55,7 @@ function globalFn_(name) {
     api_bootstrap: api_bootstrap, api_suggestHeight: api_suggestHeight, api_createSession: api_createSession,
     api_updateSession: api_updateSession, api_getEntry: api_getEntry, api_saveRecords: api_saveRecords,
     api_getPlayerDetail: api_getPlayerDetail, api_getReport: api_getReport, api_overrideGoal: api_overrideGoal,
-    api_saveAdjustment: api_saveAdjustment, api_savePlayer: api_savePlayer, api_saveCoach: api_saveCoach,
+    api_saveAdjustment: api_saveAdjustment, api_markPractice: api_markPractice, api_savePlayer: api_savePlayer, api_saveCoach: api_saveCoach,
     api_issueLoginCode: api_issueLoginCode, api_revokeDevices: api_revokeDevices,
     api_saveSetting: api_saveSetting, api_saveCycles: api_saveCycles, api_saveItem: api_saveItem,
     api_getHistory: api_getHistory

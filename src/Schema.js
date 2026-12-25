@@ -11,6 +11,7 @@ var SHEETS = {
   SETTINGS: '設定',
   CYCLES: '練習サイクル',
   ADJUST: '練習重量調整',
+  PRACTICE: '練習実施',
   HISTORY: '変更履歴',
   DEVICES: '端末'
 };
@@ -30,6 +31,7 @@ HEADERS[SHEETS.SETTINGS] = ['設定キー', '値', '説明'];
 HEADERS[SHEETS.CYCLES] = ['モード', '回目', '割合', '回数', 'セット数'];
 HEADERS[SHEETS.ADJUST] = ['測定日ID', '選手ID', '項目コード', '回目', '重量kg', '回数', 'セット数', '理由',
   '入力者', '更新日時'];
+HEADERS[SHEETS.PRACTICE] = ['測定日ID', '選手ID', '項目コード', '回目', '実施日', '入力者', '登録日時'];
 HEADERS[SHEETS.DEVICES] = ['トークンハッシュ', 'メールアドレス', '端末名', '発行日時', '最終利用日時', '有効', '種別'];
 HEADERS[SHEETS.HISTORY] = ['日時', '操作者', 'シート名', '対象ID', '列名', '変更前', '変更後'];
 

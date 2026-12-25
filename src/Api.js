@@ -139,6 +139,13 @@ function loadCtx_() {
       reason: r['理由'] || '', by: r['入力者'] || '', _row: r._row
     };
   });
+
+  ctx.practice = {};
+  rows_(SHEETS.PRACTICE).forEach(function (r) {
+    if (!r['測定日ID']) return;
+    var key = r['測定日ID'] + '|' + r['選手ID'] + '|' + r['項目コード'] + '|' + r['回目'];
+    ctx.practice[key] = { date: String(r['実施日'] || ''), by: r['入力者'] || '', _row: r._row };
+  });
   return ctx;
 }
 
@@ -285,20 +292,21 @@ function api_bootstrap() {
   var next = upcoming.length ? upcoming[0] : null;
   var nextPlanned = latest ? addDays_(latest.date, Calc.toNum(ctx.settings.measure_interval_days) || 14) : null;
 
+  var reportSession = latest || (ctx.sessions.length ? ctx.sessions[ctx.sessions.length - 1] : null);
   if (user.inputOnly) {
     // 入力専用の端末には、入力に必要な名簿（名字・学年）と測定日だけを渡す
     return {
       user: user, settings: ctx.settings, items: ctx.items, cycles: [], players: players.map(inputOnlyPlayer_),
       sessions: sessions.filter(function (s) { return inputOnlyOpen_(ctx, s); }), choices: CHOICES, today: ctx.today,
       home: { latest: stats && inputOnlyOpen_(ctx, stats.session) ? { session: stats.session, missing: stats.missing, total: stats.total, missingNames: [] } : null,
-        next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
+        next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today), report: reportSession },
       coaches: []
     };
   }
   return {
     user: user, settings: ctx.settings, items: ctx.items, cycles: ctx.cycles, players: players,
     sessions: sessions, choices: CHOICES, today: ctx.today,
-    home: { latest: stats, next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today) },
+    home: { latest: stats, next: next, nextPlanned: nextPlanned, fiscalYear: Calc.fiscalYear(ctx.today), report: reportSession },
     coaches: user.isAdmin ? coachList_() : []
   };
 }
@@ -314,6 +322,21 @@ function requireOpenForInput_(user, ctx, session) {
     e.code = 'INPUT_ONLY';
     throw e;
   }
+}
+
+/** 目標・練習重量で使う測定日：今日までで一番新しい測定日（なければ一番新しい測定日） */
+function reportSessionOf_(ctx) {
+  for (var i = ctx.sessions.length - 1; i >= 0; i--) {
+    if (ctx.sessions[i].date <= ctx.today) return ctx.sessions[i];
+  }
+  return ctx.sessions.length ? ctx.sessions[ctx.sessions.length - 1] : null;
+}
+/** 入力専用の端末で目標・練習重量を開けるのは、直近14日の測定日と、今の練習の基準になっている測定日 */
+function requireReportForInput_(user, ctx, session) {
+  if (!user.inputOnly) return;
+  var current = reportSessionOf_(ctx);
+  if (current && current.id === session.id) return;
+  requireOpenForInput_(user, ctx, session);
 }
 
 function inputOnlyPlayer_(p) {
@@ -612,6 +635,7 @@ function api_getReport(sessionId) {
   var idx = ctx.sessionIndex[sessionId];
   var session = ctx.sessions[idx];
   if (!session) throw new Error('測定日が見つかりません');
+  requireReportForInput_(user, ctx, session);
 
   // 目標が未作成の記録があれば作る（setup 前のデータ・シートで直接入力した記録など）
   var missingGoals = [];
@@ -690,6 +714,8 @@ function api_getReport(sessionId) {
           pl.adjusted = true;
           pl.adjustReason = adj.reason;
         }
+        var done = ctx.practice[sessionId + '|' + p.id + '|' + it.code + '|' + pl.n];
+        pl.done = done ? { date: done.date, by: done.by } : null;
         return pl;
       });
       var row = rep.row || {};
@@ -719,10 +745,67 @@ function api_getReport(sessionId) {
     };
   });
 
+  if (user.inputOnly) list = list.map(inputOnlyReportRow_);
   return {
     session: session, nextDate: nextDate, nextIsPlanned: !next, cycle: cycle,
-    items: big3, rows: list, settings: ctx.settings
+    items: big3, rows: list, settings: ctx.settings, inputOnly: !!user.inputOnly
   };
+}
+
+/** 入力専用の端末には、目標と練習重量に必要な分だけ渡す（体重・過去の記録・相対筋力・上書きの理由は渡さない） */
+function inputOnlyReportRow_(row) {
+  var items = {};
+  Object.keys(row.items).forEach(function (code) {
+    var it = row.items[code];
+    items[code] = {
+      status: it.status, value: it.value, valueType: it.valueType, reason: it.reason, weight: it.weight, reps: it.reps,
+      diff: it.diff, history: [], condChanged: it.condChanged, planCarried: it.planCarried,
+      goal: { id: null, adopted: it.goal.adopted, judgment: it.goal.judgment === '上書き' ? '上書き' : it.goal.judgment,
+        autoJudgment: it.goal.autoJudgment, increment: it.goal.increment, carried: it.goal.carried, auto: null, override: null, reason: '', overrideBy: '' },
+      plan: it.plan.map(function (pl) {
+        return { n: pl.n, pct: pl.pct, weight: pl.weight, reps: pl.reps, sets: pl.sets, belowBar: pl.belowBar,
+          adjusted: !!pl.adjusted, done: pl.done };
+      })
+    };
+  });
+  return {
+    player: inputOnlyPlayer_(row.player), weight: { status: 'hidden' }, items: items,
+    big3: { total: row.big3.total, label: row.big3.label, hasEstimate: row.big3.hasEstimate, relative: null, diff: row.big3.diff, relDiff: null }
+  };
+}
+
+/** 練習の何回目が終わったかを記録する（done=false で取り消し）。入力専用の端末でも使える */
+function api_markPractice(sessionId, playerId, itemCode, n, done) {
+  var user = requireCoach_();
+  return withLock_(function () {
+    var ctx = loadCtx_();
+    var session = ctx.sessions[ctx.sessionIndex[sessionId]];
+    if (!session) throw new Error('測定日が見つかりません');
+    requireReportForInput_(user, ctx, session);
+    if (!ctx.playerById[playerId]) throw new Error('選手が見つかりません');
+    var item = ctx.itemByCode[itemCode];
+    if (!item || !item.big3) throw new Error('この種目は練習の記録の対象ではありません');
+    n = Calc.toNum(n);
+    var cycle = cycleFor_(ctx.cycles, session.mode);
+    if (!cycle.some(function (c) { return Calc.toNum(c.n) === n; })) throw new Error('練習の回目が正しくありません');
+    var key = sessionId + '|' + playerId + '|' + itemCode + '|' + n;
+    var existing = ctx.practice[key];
+    var target = sessionId + '/' + playerId + '/' + itemCode + '/' + n + '回目';
+    if (done) {
+      if (existing) return { ok: true, done: { date: existing.date, by: existing.by } };
+      var row = { '測定日ID': sessionId, '選手ID': playerId, '項目コード': itemCode, '回目': n,
+        '実施日': ctx.today, '入力者': user.name, '登録日時': now_() };
+      appendRows_(SHEETS.PRACTICE, [row]);
+      logChanges_(SHEETS.PRACTICE, target, {}, { '実施日': ctx.today }, user.name);
+      return { ok: true, done: { date: ctx.today, by: user.name } };
+    }
+    if (existing) {
+      sheet_(SHEETS.PRACTICE).deleteRow(existing._row);
+      invalidate_(SHEETS.PRACTICE);
+      logChanges_(SHEETS.PRACTICE, target, { '実施日': existing.date }, { '実施日': '（取り消し）' }, user.name);
+    }
+    return { ok: true, done: null };
+  });
 }
 
 /** S6 目標の上書き。value を空にすると上書きを取り消す */

@@ -18,7 +18,8 @@ var REQUEST_INPUT_ONLY_ = false; // 入力専用の端末（個人のスマホ�
 /** 端末の種別。入力専用の端末は、測定の入力に必要な最小限のデータしか受け取れない */
 var DEVICE_KIND_FULL_ = '閲覧可';
 var DEVICE_KIND_INPUT_ = '入力専用';
-var INPUT_ONLY_FNS_ = { api_bootstrap: 1, api_getEntry: 1, api_saveRecords: 1, api_createSession: 1, api_suggestHeight: 1 };
+var INPUT_ONLY_FNS_ = { api_bootstrap: 1, api_getEntry: 1, api_saveRecords: 1, api_createSession: 1, api_suggestHeight: 1,
+  api_getReport: 1, api_markPractice: 1 };
 
 function normalizeKind_(kind) {
   return kind === DEVICE_KIND_INPUT_ || kind === 'input' ? DEVICE_KIND_INPUT_ : DEVICE_KIND_FULL_;

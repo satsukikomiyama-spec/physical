@@ -292,7 +292,7 @@
   // ルーター
   // ====================================================================
   var routes = {};
-  var INPUT_ONLY_ROUTES = { home: 1, 'session-new': 1, entry: 1, 'entry-player': 1, logout: 1 };
+  var INPUT_ONLY_ROUTES = { home: 1, 'session-new': 1, entry: 1, 'entry-player': 1, report: 1, print: 1, logout: 1 };
   var lastHash = location.hash;
   function route() {
     if (leaveGuard && !leaveGuard()) {
@@ -342,11 +342,10 @@
     html += '<a class="btn primary" href="#session-new">測定日の作成<span style="color:#dfe7f7">新しい測定日</span></a>';
     html += '<a class="btn" href="#entry/' + esc(sid) + '">種目別入力<span>測定当日はこちら</span></a>';
     html += '<a class="btn" href="#entry-player/' + esc(sid) + '">選手別入力<span>欠席者の後日入力</span></a>';
-    if (!B.user.inputOnly) {
-      html += '<a class="btn" href="#players">選手一覧・詳細<span>推移グラフ</span></a>';
-      html += '<a class="btn" href="#report/' + esc(sid) + '">目標・練習重量<span>上書き・調整</span></a>';
-      html += '<a class="btn" href="#print/' + esc(sid) + '">印刷用一覧<span>A4横</span></a>';
-    }
+    var rsid = h.report ? h.report.id : sid;
+    if (!B.user.inputOnly) html += '<a class="btn" href="#players">選手一覧・詳細<span>推移グラフ</span></a>';
+    html += '<a class="btn" href="#report/' + esc(rsid) + '">目標・練習重量<span>' + (B.user.inputOnly ? '練習の記録' : '上書き・調整・練習の記録') + '</span></a>';
+    html += '<a class="btn" href="#print/' + esc(rsid) + '">印刷用一覧<span>A4横・PDF</span></a>';
     if (B.user.isAdmin) html += '<a class="btn" href="#admin">名簿・設定<span>管理者のみ</span></a>';
     html += '</div>';
     if (B.sessions.length) {
@@ -358,7 +357,7 @@
       html += '</div>';
     }
     if (B.user.inputOnly) {
-      html += '<div class="notice small" style="margin-top:16px">この端末は<b>入力専用</b>です。記録の一覧やグラフ、目標は部の iPad で見てください。入力したデータは送信後この端末に残りません。</div>';
+      html += '<div class="notice small" style="margin-top:16px">この端末は<b>入力専用</b>です。目標・練習重量と印刷用一覧は見られます。体重・記録の推移・グラフは部の iPad で見てください。見たデータはアプリを閉じるとこの端末から消えます。</div>';
     }
     html += '<p class="tiny muted" style="margin-top:24px">' + esc(B.user.name) + '（' + esc(B.user.email) + '）でログイン中　<a href="#logout">この端末をログアウト</a></p>';
     if (!B.players.length) {
@@ -1026,20 +1025,28 @@
 
   routes.report = function (sessionId, code) {
     setTitle('目標・練習重量');
-    sessionId = sessionId || latestSessionId();
+    sessionId = sessionId || reportSessionId();
     if (!sessionId) { app.innerHTML = '<h1>目標・練習重量</h1><div class="warn">測定日がありません</div>'; return; }
     loading();
     api('api_getReport', sessionId).then(function (rep) {
       R = rep;
+      renderReport(sessionId, code);
+    }).catch(showError);
+  };
+
+  function renderReport(sessionId, code) {
+      var rep = R;
+      var ro = !!(rep.inputOnly || B.user.inputOnly);
       var items = rep.items;
       code = code && items.some(function (i) { return i.code === code; }) ? code : (items[0] || {}).code;
       var html = '<h1>目標・練習重量</h1>';
-      html += '<div class="card"><label class="field" style="margin:0"><span>測定日</span><select id="rsess">' + sessionOptions(sessionId) + '</select></label>' +
+      html += '<div class="card">' + reportSessionPicker('rsess', sessionId) +
         '<div class="tiny muted" style="margin-top:6px">練習モード：' + esc(rep.session.mode) + '　次回測定' + (rep.nextIsPlanned ? '予定' : '') + '日：' + esc(ymd(rep.nextDate)) + '</div></div>';
-      html += '<div class="notice">次回目標はシステムの<b>提案</b>です。コーチの判断で選手ごとに上書きできます（理由の入力が必要）。練習重量も個別に調整できます。</div>';
+      if (!ro) html += '<div class="notice">次回目標はシステムの<b>提案</b>です。コーチの判断で選手ごとに上書きできます（理由の入力が必要）。練習重量も個別に調整できます。</div>';
       html += '<div class="chips">' + items.map(function (it) {
         return '<a class="chip' + (it.code === code ? ' on' : '') + '" href="#report/' + esc(sessionId) + '/' + esc(it.code) + '">' + esc(it.name) + '</a>';
       }).join('') + '</div>';
+      if (rep.cycle.length) html += practiceSummary(rep, code);
       rep.rows.forEach(function (row) {
         var it = row.items[code];
         if (!it) return;
@@ -1049,28 +1056,81 @@
           (it.condChanged ? ' <span class="mk" title="測定条件が前回と違う">※</span>' : '') + '</div>';
         var g = it.goal;
         html += '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:6px"><div>次回目標 <span class="goal">' + (g.adopted !== null ? esc(kg1(g.adopted)) + '</span>kg' : '—</span>') + ' ' + judgeMark(g) +
-          '<div class="tiny muted">' + esc(g.judgment || '') + (g.judgment === '上書き' ? '（自動提案 ' + esc(kg1(g.auto)) + 'kg・' + esc(g.reason) + '・' + esc(g.overrideBy) + '）' : '') +
+          '<div class="tiny muted">' + esc(g.judgment || '') + (g.judgment === '上書き' && !ro ? '（自動提案 ' + esc(kg1(g.auto)) + 'kg・' + esc(g.reason) + '・' + esc(g.overrideBy) + '）' : '') +
           (g.judgment === '増加' || (g.autoJudgment === '増加' && g.judgment !== '上書き') ? '（＋' + esc(fmt(g.increment)) + 'kg）' : '') + '</div></div>' +
-          (g.id ? '<button class="btn small" data-ov="' + esc(p.id) + '">上書き</button>' : '') + '</div>';
+          (g.id && !ro ? '<button class="btn small" data-ov="' + esc(p.id) + '">上書き</button>' : '') + '</div>';
         if (it.plan.length) {
-          html += '<div class="plan">' + it.plan.map(function (pl) {
-            return '<div><span class="tiny muted">' + pl.n + '回目 ' + Math.round(pl.pct * 1000) / 10 + '%</span><br>' + planCell(pl) + '</div>';
-          }).join('') + '</div>';
-          html += '<div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center"><span class="tiny muted">' + (it.planCarried ? '前回の推定MAXから計算（今回は未実施）' : '') + '</span><button class="btn small" data-adj="' + esc(p.id) + '">練習重量を調整</button></div>';
+          var st = practiceState(it);
+          html += '<div class="plan">' + it.plan.map(function (pl) { return stepButton(sessionId, p.id, code, pl, st); }).join('') + '</div>';
+          if (st.finished) html += '<div class="ok-line small" style="margin-top:6px">' + st.total + '回目まで終了。<b>MAX 測定に進めます</b></div>';
+          html += '<div style="margin-top:6px;display:flex;justify-content:space-between;align-items:center"><span class="tiny muted">' + (it.planCarried ? '前回の推定MAXから計算（今回は未実施）' : '') + '</span>' +
+            (ro ? '' : '<button class="btn small" data-adj="' + esc(p.id) + '">練習重量を調整</button>') + '</div>';
         }
         html += '</div>';
       });
       if (!rep.rows.length) html += '<div class="muted">選手がいません</div>';
       app.innerHTML = html;
-      document.getElementById('rsess').addEventListener('change', function () { go('report/' + this.value + '/' + code); });
+      var rs = document.getElementById('rsess');
+      if (rs) rs.addEventListener('change', function () { go('report/' + this.value + '/' + code); });
+      app.querySelectorAll('[data-step]').forEach(function (b) {
+        b.addEventListener('click', function () { markStep(sessionId, code, b.getAttribute('data-step')); });
+      });
       app.querySelectorAll('[data-ov]').forEach(function (b) {
         b.addEventListener('click', function () { openOverride(sessionId, b.getAttribute('data-ov'), code); });
       });
       app.querySelectorAll('[data-adj]').forEach(function (b) {
         b.addEventListener('click', function () { openAdjust(sessionId, b.getAttribute('data-adj'), code); });
       });
-    }).catch(showError);
-  };
+  }
+
+  function reportSessionId() {
+    return (B.home && B.home.report && B.home.report.id) || latestSessionId();
+  }
+  function reportSessionPicker(id, sessionId) {
+    if (B.user.inputOnly) return '<div><span class="muted small">測定日</span> <b>' + esc(ymd((R || {}).session ? R.session.date : '')) + '</b></div>';
+    return '<label class="field" style="margin:0"><span>測定日</span><select id="' + id + '">' + sessionOptions(sessionId) + '</select></label>';
+  }
+  // 練習の進み具合：何回目まで終わったか
+  function practiceState(it) {
+    var total = it.plan.length;
+    var doneCount = it.plan.filter(function (pl) { return pl.done; }).length;
+    var next = it.plan.filter(function (pl) { return !pl.done; })[0] || null;
+    return { total: total, done: doneCount, next: next, finished: total > 0 && doneCount >= total };
+  }
+  function practiceSummary(rep, code) {
+    var finished = [], counts = {};
+    rep.rows.forEach(function (row) {
+      var it = row.items[code];
+      if (!it || !it.plan.length) return;
+      var st = practiceState(it);
+      if (st.finished) finished.push(row.player.name);
+      else counts[st.next.n] = (counts[st.next.n] || 0) + 1;
+    });
+    var parts = Object.keys(counts).sort().map(function (n) { return '次は' + n + '回目：' + counts[n] + '人'; });
+    return '<div class="card small"><b>練習の進み具合</b>' +
+      '<div class="tiny muted">ウエイトをした日に、終わった回をタップして記録します。' + esc(String(rep.cycle.length)) + '回目まで終わった選手から MAX 測定に進みます（次回測定' + (rep.nextIsPlanned ? '予定' : '') + '日 ' + esc(ymd(rep.nextDate)) + '）。</div>' +
+      (parts.length ? '<div style="margin-top:4px">' + esc(parts.join('　')) + '</div>' : '') +
+      (finished.length ? '<div class="ok-line" style="margin-top:4px">MAX 測定に進める：<b>' + esc(finished.join('、')) + '</b></div>' : '') + '</div>';
+  }
+  function stepButton(sessionId, pid, code, pl, st) {
+    var cls = 'step' + (pl.done ? ' done' : '') + (st.next && st.next.n === pl.n ? ' next' : '');
+    return '<button class="' + cls + '" data-step="' + esc(pid) + '|' + esc(code) + '|' + pl.n + '">' +
+      '<span class="tiny">' + pl.n + '回目 ' + Math.round(pl.pct * 1000) / 10 + '%' + (pl.done ? ' ✓' : (st.next && st.next.n === pl.n ? ' ← 次' : '')) + '</span><br>' + planCell(pl) +
+      (pl.done ? '<span class="tiny done-date">' + esc(mdy(pl.done.date)) + ' 実施</span>' : '') + '</button>';
+  }
+  function markStep(sessionId, code, key) {
+    var parts = key.split('|');
+    var pid = parts[0], n = Number(parts[2]);
+    var row = reportRow(pid);
+    var pl = row.items[code].plan.filter(function (x) { return x.n === n; })[0];
+    var done = !pl.done;
+    if (!done && !confirm(row.player.name + ' の' + n + '回目の記録を取り消しますか？')) return;
+    api('api_markPractice', sessionId, pid, code, n, done).then(function (r) {
+      pl.done = r.done;
+      toast(row.player.name + '：' + n + '回目を' + (done ? '終了にしました' : '取り消しました'));
+      renderReport(sessionId, code);
+    }).catch(function (e) { toast(errText(e), 'err'); });
+  }
 
   function reportRow(pid) { return R.rows.filter(function (r) { return r.player.id === pid; })[0]; }
 
@@ -1153,19 +1213,21 @@
   // ====================================================================
   routes.print = function (sessionId, layout) {
     setTitle('印刷用一覧');
-    sessionId = sessionId || latestSessionId();
+    sessionId = sessionId || reportSessionId();
     layout = layout === 'wide' ? 'wide' : 'split';
     if (!sessionId) { app.innerHTML = '<h1>印刷用一覧</h1><div class="warn">測定日がありません</div>'; return; }
     loading();
     api('api_getReport', sessionId).then(function (rep) {
-      var html = '<div class="no-print"><h1>印刷用一覧</h1><div class="card"><label class="field"><span>測定日</span><select id="psess">' + sessionOptions(sessionId) + '</select></label>' +
+      R = rep;
+      var html = '<div class="no-print"><h1>印刷用一覧</h1><div class="card">' + reportSessionPicker('psess', sessionId) +
         '<div class="chips"><a class="chip' + (layout === 'split' ? ' on' : '') + '" href="#print/' + esc(sessionId) + '/split">種目ごとに表を分ける</a>' +
         '<a class="chip' + (layout === 'wide' ? ' on' : '') + '" href="#print/' + esc(sessionId) + '/wide">種目を列で並べる</a></div>' +
         '<button class="btn primary block" onclick="window.print()">印刷する（A4横）</button>' +
         '<div class="tiny muted" style="margin-top:6px">印刷画面で「PDFとして保存」も選べます。スマホでは横向きにすると全体が見やすくなります。</div></div></div>';
       html += '<div class="printwrap">' + (layout === 'split' ? printSplit(rep) : printWide(rep)) + '</div>';
       app.innerHTML = html;
-      document.getElementById('psess').addEventListener('change', function () { go('print/' + this.value + '/' + layout); });
+      var ps = document.getElementById('psess');
+      if (ps) ps.addEventListener('change', function () { go('print/' + this.value + '/' + layout); });
     }).catch(showError);
   };
 
@@ -1178,7 +1240,10 @@
     return '<div class="pfoot">推定値は重量と回数からの計算値であり、実際の最大重量とは異なる。　' +
       '凡例：<span class="mk">推</span>推定値 <span class="mk">実</span>実測値 <span class="mk">据</span>据え置き <span class="mk">上</span>コーチ上書き ' +
       '<span class="mk">引</span>前回から引継ぎ <span class="mk">調</span>練習重量を個別調整 <span class="mk">※</span>測定条件が前回と違う　⇑⇓は前回比。' +
-      '次回目標は提案であり、コーチの判断で変更する。</div>';
+      '次回目標は提案であり、コーチの判断で変更する。　練習はウエイトの日ごとに1回目から順に進め、✓は実施日。最後の回まで終わった選手から次の MAX 測定に進む。</div>';
+  }
+  function planPrintCell(pl, carried) {
+    return planCell(pl) + (carried ? '<span class="mk">引</span>' : '') + (pl.done ? '<span class="sub">✓' + esc(mdy(pl.done.date)) + '</span>' : '');
   }
   function playerCell(p) {
     return esc(gradeLabel(p.grade)) + ' ' + esc(p.name) + '<span class="sub">' + esc(p.position || '') + '</span>';
@@ -1206,7 +1271,7 @@
     var b = row.big3;
     if (b.total === null) return esc(b.label || '—');
     return esc(kg1(b.total)) + (b.hasEstimate ? '<span class="mk">推</span>' : '') + ' <span class="sub">' + esc(diffTxt(b.diff, '')) + '</span>' +
-      '<span class="sub">相対 ' + esc(fmt(b.relative, 2)) + (b.relDiff !== null ? ' ' + esc(diffTxt(b.relDiff, '', 2)) : '') + '</span>';
+      (b.relative === null || b.relative === undefined ? '' : '<span class="sub">相対 ' + esc(fmt(b.relative, 2)) + (b.relDiff !== null ? ' ' + esc(diffTxt(b.relDiff, '', 2)) : '') + '</span>');
   }
   function currentPrintCell(it) {
     if (it.status === 'absent') return esc(it.reason);
@@ -1217,16 +1282,17 @@
 
   function printSplit(rep) {
     var html = printHeader(rep);
+    var ro = !!rep.inputOnly;
     rep.items.forEach(function (item, idx) {
       html += '<table class="ptable split' + (idx ? ' split-before' : '') + '"><caption>' + esc(item.name) + '</caption><thead><tr>' +
-        '<th>選手</th><th>体重kg</th><th>今回の記録</th><th>推定MAX</th><th>過去の記録<span class="sub">直近3回</span></th><th>次回目標</th>' +
+        '<th>選手</th>' + (ro ? '' : '<th>体重kg</th>') + '<th>今回の記録</th><th>推定MAX</th>' + (ro ? '' : '<th>過去の記録<span class="sub">直近3回</span></th>') + '<th>次回目標</th>' +
         rep.cycle.map(function (c) { return '<th>練習' + c.n + '回目<span class="sub">' + Math.round(c.pct * 1000) / 10 + '%</span></th>'; }).join('') +
-        '<th>BIG3合計<span class="sub">相対筋力</span></th></tr></thead><tbody>';
+        '<th>BIG3合計' + (ro ? '' : '<span class="sub">相対筋力</span>') + '</th></tr></thead><tbody>';
       rep.rows.forEach(function (row) {
         var it = row.items[item.code];
-        html += '<tr><td class="pname">' + playerCell(row.player) + '</td><td class="num">' + weightCell(row) + '</td><td class="num">' + currentPrintCell(it) + '</td>' +
-          '<td class="num">' + maxCell(it) + '</td><td class="num">' + historyCell(it) + '</td><td class="num">' + goalCell(it) + '</td>' +
-          rep.cycle.map(function (c, i) { var pl = it.plan[i]; return '<td class="num">' + (pl ? planCell(pl) + (it.planCarried ? '<span class="mk">引</span>' : '') : '—') + '</td>'; }).join('') +
+        html += '<tr><td class="pname">' + playerCell(row.player) + '</td>' + (ro ? '' : '<td class="num">' + weightCell(row) + '</td>') + '<td class="num">' + currentPrintCell(it) + '</td>' +
+          '<td class="num">' + maxCell(it) + '</td>' + (ro ? '' : '<td class="num">' + historyCell(it) + '</td>') + '<td class="num">' + goalCell(it) + '</td>' +
+          rep.cycle.map(function (c, i) { var pl = it.plan[i]; return '<td class="num">' + (pl ? planPrintCell(pl, it.planCarried) : '—') + '</td>'; }).join('') +
           '<td class="num">' + big3Cell(row) + '</td></tr>';
       });
       html += '</tbody></table>';
@@ -1236,7 +1302,8 @@
 
   function printWide(rep) {
     var html = printHeader(rep);
-    html += '<table class="ptable"><thead><tr><th rowspan="2">選手</th><th rowspan="2">体重kg</th>';
+    var ro = !!rep.inputOnly;
+    html += '<table class="ptable"><thead><tr><th rowspan="2">選手</th>' + (ro ? '' : '<th rowspan="2">体重kg</th>');
     rep.items.forEach(function (item) { html += '<th colspan="4">' + esc(item.name) + '</th>'; });
     html += '<th rowspan="2">BIG3合計<span class="sub">相対筋力</span></th></tr><tr>';
     var cyc = rep.cycle.map(function (c) { return c.n + '回目' + c.reps + '×' + c.sets; }).join(' / ');
@@ -1245,12 +1312,12 @@
     });
     html += '</tr></thead><tbody>';
     rep.rows.forEach(function (row) {
-      html += '<tr><td class="pname">' + playerCell(row.player) + '</td><td class="num">' + weightCell(row) + '</td>';
+      html += '<tr><td class="pname">' + playerCell(row.player) + '</td>' + (ro ? '' : '<td class="num">' + weightCell(row) + '</td>');
       rep.items.forEach(function (item) {
         var it = row.items[item.code];
         html += '<td class="num">' + currentPrintCell(it) + '</td><td class="num">' + maxCell(it) + '<span class="sub">' + historyCell(it) + '</span></td>' +
           '<td class="num">' + goalCell(it) + '</td><td class="num">' + (it.plan.length ? it.plan.map(function (pl) {
-            return esc(fmt(pl.weight)) + (pl.adjusted ? '<span class="mk">調</span>' : '');
+            return esc(fmt(pl.weight)) + (pl.adjusted ? '<span class="mk">調</span>' : '') + (pl.done ? '✓' : '');
           }).join('/') + (it.planCarried ? '<span class="mk">引</span>' : '') : '—') + '</td>';
       });
       html += '<td class="num">' + big3Cell(row) + '</td></tr>';

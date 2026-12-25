@@ -173,7 +173,7 @@ test('入力専用の端末（個人のスマホ）は入力だけでき、一�
   assert.equal(e3.entries[pid + '|squat'], undefined);
   const saved = g.post({ fn: 'api_saveRecords', args: [sid(NEW_DAY), [{ playerId: pid, itemCode: 'squat', weight: '110', reps: '1', valueType: '実測' }]], token: t });
   assert.equal(saved.ok, true, saved.error);
-  for (const fn of ['api_getReport', 'api_getPlayerDetail', 'api_getHistory', 'api_overrideGoal', 'api_savePlayer']) {
+  for (const fn of ['api_getPlayerDetail', 'api_getHistory', 'api_overrideGoal', 'api_savePlayer']) {
     const r = g.post({ fn, args: [sid(NEW_DAY)], token: t });
     assert.equal(r.ok, false, fn);
     assert.equal(r.code, 'INPUT_ONLY', fn);
@@ -203,7 +203,7 @@ test('列が足りない古いシートでも、入力専用のコード発行�
   const c = g.post({ fn: 'api_saveCoach', args: [{ email: 'old@example.com', name: 'O', role: '入力者' }], token: admin }).result.login;
   const login = g.post({ fn: 'login', args: ['old@example.com', c.code, 'iPhone'] });
   assert.equal(login.result.inputOnly, true);
-  assert.equal(g.post({ fn: 'api_getReport', args: ['x'], token: login.result.token }).code, 'INPUT_ONLY');
+  assert.equal(g.post({ fn: 'api_getPlayerDetail', args: ['x'], token: login.result.token }).code, 'INPUT_ONLY');
   // 前からある端末（種別が空）は閲覧可のまま
   assert.equal(g.post({ fn: 'api_bootstrap', token: admin }).result.user.isAdmin, true);
 });
@@ -244,4 +244,92 @@ test('別のプロジェクトから、スプレッドシートのリンクを S
   assert.equal(boot.ok, true);
   assert.equal(boot.result.players.length, 1);
   assert.equal(g.sheetRows('測定記録').length, 2);
+});
+
+function inputCoach(g, admin) {
+  const c = g.post({ fn: 'api_saveCoach', args: [{ email: 'c@example.com', name: 'C', role: '入力者' }], token: admin }).result.login;
+  return g.post({ fn: 'login', args: ['c@example.com', c.code, 'iPhone'] }).result.token;
+}
+
+test('入力専用の端末でも目標・練習重量は見られるが、体重・過去の記録・相対筋力は渡らない', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  const pid = withRecords(g, admin);
+  g.post({ fn: 'api_saveRecords', args: [sid(RECENT_DAY), [{ playerId: pid, itemCode: 'weight', value: '72' }]], token: admin });
+  const t = inputCoach(g, admin);
+  const boot = g.post({ fn: 'api_bootstrap', token: t }).result;
+  assert.equal(boot.home.report.id, sid(RECENT_DAY));
+  const r = g.post({ fn: 'api_getReport', args: [sid(RECENT_DAY)], token: t });
+  assert.equal(r.ok, true, r.error);
+  const row = r.result.rows.find((x) => x.player.id === pid);
+  assert.equal(r.result.inputOnly, true);
+  assert.equal(row.weight.status, 'hidden');
+  assert.equal(row.weight.value, undefined);
+  assert.equal(row.player.note, undefined);
+  assert.equal(row.big3.relative, null);
+  const sq = row.items.squat;
+  assert.deepEqual(sq.history, []);
+  assert.ok(sq.goal.adopted > 0);
+  assert.equal(sq.plan.length, 4);
+  assert.ok(sq.plan[0].weight >= 20);
+  // 閲覧可の端末では体重・過去の記録が見える
+  const full = g.post({ fn: 'api_getReport', args: [sid(RECENT_DAY)], token: admin }).result.rows.find((x) => x.player.id === pid);
+  assert.equal(full.weight.value, 72);
+  assert.equal(full.items.squat.history.length, 1);
+  // 14日より前で、今の基準でもない測定日は開けない
+  assert.equal(g.post({ fn: 'api_getReport', args: [sid(OLD_DAY)], token: t }).code, 'INPUT_ONLY');
+  // 上書き・調整はできない
+  assert.equal(g.post({ fn: 'api_saveAdjustment', args: [sid(RECENT_DAY), pid, 'squat', 1, '50', '5', '3', ''], token: t }).code, 'INPUT_ONLY');
+});
+
+test('練習の何回目が終わったかを記録・取り消しでき、目標・練習重量に出る', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  const pid = withRecords(g, admin);
+  const t = inputCoach(g, admin);
+  // 古いシート（練習実施のシートがない）でも自動で作られる
+  const ss = g.spreadsheet();
+  ss.sheets = ss.sheets.filter((s) => s.name !== '練習実施');
+  for (const n of [1, 2]) {
+    const r = g.post({ fn: 'api_markPractice', args: [sid(RECENT_DAY), pid, 'squat', n, true], token: t });
+    assert.equal(r.ok, true, r.error);
+    assert.equal(r.result.done.date, g.call('today_'));
+  }
+  // 2回押しても1件
+  g.post({ fn: 'api_markPractice', args: [sid(RECENT_DAY), pid, 'squat', 2, true], token: t });
+  assert.equal(g.sheetRows('練習実施').length, 2);
+  let plan = g.post({ fn: 'api_getReport', args: [sid(RECENT_DAY)], token: admin }).result.rows.find((x) => x.player.id === pid).items.squat.plan;
+  assert.deepEqual(plan.map((pl) => !!pl.done), [true, true, false, false]);
+  assert.equal(plan[0].done.by, g.sheetRows('練習実施')[0]['入力者']);
+  // ほかの種目には付かない
+  const bench = g.post({ fn: 'api_getReport', args: [sid(RECENT_DAY)], token: t }).result.rows.find((x) => x.player.id === pid).items.bench.plan;
+  assert.ok(bench.every((pl) => !pl.done));
+  // 取り消し
+  g.post({ fn: 'api_markPractice', args: [sid(RECENT_DAY), pid, 'squat', 2, false], token: t });
+  plan = g.post({ fn: 'api_getReport', args: [sid(RECENT_DAY)], token: t }).result.rows.find((x) => x.player.id === pid).items.squat.plan;
+  assert.deepEqual(plan.map((pl) => !!pl.done), [true, false, false, false]);
+  // おかしな回目・種目は断る
+  assert.equal(g.post({ fn: 'api_markPractice', args: [sid(RECENT_DAY), pid, 'squat', 9, true], token: t }).ok, false);
+  assert.equal(g.post({ fn: 'api_markPractice', args: [sid(RECENT_DAY), pid, 'weight', 1, true], token: t }).ok, false);
+  // 新しい測定日には引き継がない（その測定日からの練習として数える）
+  const s3 = g.post({ fn: 'api_createSession', args: [{ date: NEW_DAY, height: false }], token: admin }).result;
+  g.post({ fn: 'api_saveRecords', args: [s3.id, [{ playerId: pid, itemCode: 'squat', weight: '110', reps: '1', valueType: '実測' }]], token: admin });
+  const p3 = g.post({ fn: 'api_getReport', args: [s3.id], token: admin }).result.rows.find((x) => x.player.id === pid).items.squat.plan;
+  assert.ok(p3.every((pl) => !pl.done));
+});
+
+test('入力専用の端末でも、今の練習の基準の測定日は14日より前でも見られる', () => {
+  const g = world();
+  const admin = g.loginAs('admin@example.com');
+  g.post({ fn: 'api_savePlayer', args: [{ '氏名': '岩崎', '入学年度': 2025 }], token: admin });
+  const pid = g.post({ fn: 'api_bootstrap', token: admin }).result.players[0].id;
+  const s = g.post({ fn: 'api_createSession', args: [{ date: OLD_DAY, height: false }], token: admin }).result;
+  g.post({ fn: 'api_saveRecords', args: [s.id, [{ playerId: pid, itemCode: 'squat', weight: '100', reps: '1', valueType: '実測' }]], token: admin });
+  const t = inputCoach(g, admin);
+  const boot = g.post({ fn: 'api_bootstrap', token: t }).result;
+  assert.deepEqual(boot.sessions, []);
+  assert.equal(boot.home.report.id, s.id);
+  assert.equal(g.post({ fn: 'api_getReport', args: [s.id], token: t }).ok, true);
+  assert.equal(g.post({ fn: 'api_markPractice', args: [s.id, pid, 'squat', 1, true], token: t }).ok, true);
+  assert.equal(g.post({ fn: 'api_getEntry', args: [s.id], token: t }).code, 'INPUT_ONLY');
 });
